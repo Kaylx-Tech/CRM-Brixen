@@ -77,11 +77,10 @@ export default function ImportSheetModal({ isOpen, onClose, onDone }) {
   const [importing, setImporting] = useState(false)
   const [result, setResult] = useState(null)
   const [skip, setSkip] = useState(() => new Set())
-  const [fallback, setFallback] = useState({ name: '', email: '' })
   const fileRef = useRef(null)
 
   const reset = () => {
-    setRows([]); setError(''); setChecking(0); setImporting(false); setResult(null); setSkip(new Set()); setFallback({ name: '', email: '' })
+    setRows([]); setError(''); setChecking(0); setImporting(false); setResult(null); setSkip(new Set())
   }
   const close = () => {
     reset()
@@ -111,8 +110,7 @@ export default function ImportSheetModal({ isOpen, onClose, onDone }) {
   }
 
   const chosen = rows.filter((r) => !skip.has(r.key) && r.found_number && !r.checking)
-  const needFallback = chosen.some((r) => !r.email || r.email_problem)
-  const ready = chosen.length > 0 && (!needFallback || (fallback.name.trim() && fallback.email.trim()))
+  const ready = chosen.length > 0
   const stillChecking = rows.some((r) => r.checking)
 
   const setNumber = (key, value) =>
@@ -124,7 +122,7 @@ export default function ImportSheetModal({ isOpen, onClose, onDone }) {
     for (let i = 0; i < chosen.length; i += BATCH) {
       const res = await apiRequest('/admin/companies/sheet-import', {
         method: 'POST',
-        body: { rows: chosen.slice(i, i + BATCH), fallback: needFallback ? fallback : null },
+        body: { rows: chosen.slice(i, i + BATCH) },
         silent: true,
         label: 'Import',
       })
@@ -255,7 +253,7 @@ export default function ImportSheetModal({ isOpen, onClose, onDone }) {
                               <div className="text-muted-foreground">{r.client_exists ? 'Existing client' : `New client${r.client_name ? `: ${r.client_name}` : ''}`}</div>
                             </>
                           ) : (
-                            <span className="text-amber-700 dark:text-amber-300">{r.email_problem || 'No email: goes to the client below'}</span>
+                            <span className="text-muted-foreground">{r.email_problem ? `${r.email_problem} New client without email` : `New client${r.client_name ? `: ${r.client_name}` : ''} · no email yet`}</span>
                           )}
                         </td>
                         <td className="px-3 py-2 font-mono text-xs">{r.auth_code || '—'}</td>
@@ -266,16 +264,6 @@ export default function ImportSheetModal({ isOpen, onClose, onDone }) {
               </table>
             </div>
 
-            {needFallback && !stillChecking && (
-              <div className="rounded-xl border bg-muted/30 p-3">
-                <p className="text-sm font-medium">Client for companies without an email</p>
-                <p className="mb-2 text-xs text-muted-foreground">They all go under this client (an existing client with this email is used). Move them to their own client later.</p>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  <Input placeholder="Client name" value={fallback.name} onChange={(e) => setFallback((f) => ({ ...f, name: e.target.value }))} />
-                  <Input type="email" placeholder="Client email" value={fallback.email} onChange={(e) => setFallback((f) => ({ ...f, email: e.target.value }))} />
-                </div>
-              </div>
-            )}
 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <Button variant="ghost" onClick={reset} disabled={importing}>Choose Another File</Button>

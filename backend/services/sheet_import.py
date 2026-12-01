@@ -6,7 +6,7 @@ auth_code?}. Rows are sent a few at a time so no request runs long.
   preview(rows)          for each row: the company at Companies House (its number, or found by its name), whether it
                          is in the CRM already and whether its email already has a client
   import_rows(rows, ...) adds each company with Companies House's data under its client: the client with that email
-                         (made when new), else the fallback client the admin gave for rows without an email.
+                         (made when new); a row without an email gets its own client with no email yet.
                          The authentication code goes on the company.
 A name is matched to Companies House only when the names agree (Ltd / Limited / punctuation aside); otherwise the
 closest result is offered as a guess the admin confirms or corrects.
@@ -91,17 +91,30 @@ def preview(rows):
 
 
 def _client_for(row, fallback, actor):
-    """The client a row's company goes under: by its email (made when new), else the fallback client."""
+    """The client a row's company goes under: by its email (made when new). A row without an email gets a client
+    of its own (named after the client, else the company) with no email yet (a placeholder address nothing is sent
+    to, client_mail.PLACEHOLDER_DOMAINS); its real email can be added on the client later."""
     from services.webfiling_import import _ensure_client
     if row['email'] and not email_problem(row['email']):
         name = row['client_name'] or row['company_name'] or row['email'].split('@')[0]
         return _ensure_client({'client_mode': 'new', 'new_client_full_name': name, 'new_client_email': row['email']},
                               actor)
-    fallback = fallback if isinstance(fallback, dict) else {}
-    if not (fallback.get('email') and fallback.get('name')):
-        return None, None, 'No email in the sheet: give the client for companies without one'
-    return _ensure_client({'client_mode': 'new', 'new_client_full_name': fallback['name'],
-                           'new_client_email': str(fallback['email']).strip().lower()}, actor)
+    import uuid
+    from db import unusable_password_hash
+    from services.client_mail import PLACEHOLDER_DOMAINS
+    key = re.sub(r'[^a-z0-9]+', '', (row.get('number') or row['company_name']).lower())[:40] or uuid.uuid4().hex[:12]
+    email = f"{key}{PLACEHOLDER_DOMAINS[0]}"
+    existing = query_db("SELECT id, full_name, email, role FROM users WHERE LOWER(email) = ?;", (email,), one=True)
+    if existing:
+        return existing['id'], dict(existing), None
+    name = row['client_name'] or row['company_name'] or 'Client'
+    client_id = execute_db("""
+        INSERT INTO users (wordpress_user_id, email, password_hash, full_name, country, role, status, client_type,
+                           is_b2b, created_at, last_synced_at)
+        VALUES (?, ?, ?, ?, 'United Kingdom', 'CLIENT', 'Active', 'Individual', 0, datetime('now', 'localtime'),
+                CURRENT_TIMESTAMP);
+    """, (f"local_client_{uuid.uuid4().hex[:16]}", email, unusable_password_hash(), name))
+    return client_id, {'id': client_id, 'full_name': name, 'email': email}, None
 
 
 def import_rows(rows, fallback=None, actor=None, update_existing=False):
@@ -125,6 +138,7 @@ def import_rows(rows, fallback=None, actor=None, update_existing=False):
                             'message': error or 'Not found at Companies House'})
             counts['failed'] += 1
             continue
+        row['number'] = profile['company_number']
         client_id, client, client_err = _client_for(row, fallback, actor)
         if client_err:
             results.append({'name': profile['name'], 'company_number': number, 'status': 'failed', 'message': client_err})
@@ -157,7 +171,7 @@ def import_rows(rows, fallback=None, actor=None, update_existing=False):
                 counts['skipped'] += 1
             continue
         director = fetch_companies_house_primary_director(number) or row['client_name'] or 'Director'
-        email = row['email'] if row['email'] and not email_problem(row['email']) else (client or {}).get('email')
+        email = row['email'] if row['email'] and not email_problem(row['email']) else None
         company_id = execute_db("""
             INSERT INTO companies (user_id, name, company_number, status, inc_date, director, reg_office, package,
                                    account_status, registered_email, authentication_code, data_locked, created_at)
