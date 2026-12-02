@@ -41,6 +41,10 @@ def is_companies_house_default_address(office, postcode=None):
     return 'pobox4385' in compact and 'cf148lh' in compact
 
 
+# A confirmation statement due within this many days already needs attention (the company card marks it 'soon')
+CONFIRMATION_SOON_DAYS = 30
+
+
 def _date_is_due(due_date, today=None, *, overdue_only=False):
     due = ch_iso_date(due_date)
     if not due:
@@ -78,11 +82,14 @@ def companies_house_attention_issues(source, today=None):
             'detail': f"Due {format_uk_long_date(accounts_due)}" if accounts_due else 'File the overdue accounts at Companies House.',
             'due': accounts_due,
         })
-    if _flag_due(src.get('confirmation_overdue'), confirmation_due, today=today, overdue_only=False):
+    soon_day = today + datetime.timedelta(days=CONFIRMATION_SOON_DAYS)
+    if _flag_due(src.get('confirmation_overdue'), confirmation_due, today=soon_day, overdue_only=False):
         overdue = _flag_due(src.get('confirmation_overdue'), confirmation_due, today=today, overdue_only=True)
+        due_now = overdue or _date_is_due(confirmation_due, today=today)
         issues.append({
             'code': 'confirmation_pending',
-            'title': 'Confirmation statement overdue' if overdue else 'Confirmation statement pending',
+            'title': ('Confirmation statement overdue' if overdue else
+                      'Confirmation statement pending' if due_now else 'Confirmation statement due soon'),
             'detail': f"Due {format_uk_long_date(confirmation_due)}" if confirmation_due else 'File the confirmation statement at Companies House.',
             'due': confirmation_due,
         })
