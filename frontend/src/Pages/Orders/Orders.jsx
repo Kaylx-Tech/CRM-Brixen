@@ -27,6 +27,7 @@ import { toast } from "sonner"
 import { toastUndoableDelete } from "@/lib/toastActions"
 import { apiRequest, getApiBase, toastApiEmpty } from "@/lib/api"
 import CreateOrderWizard from "./CreateOrderWizard"
+import DraftOrders from "./DraftOrders"
 import QuickCrmOrder from "./QuickCrmOrder"
 import ViewOrder from "./ViewOrder"
 import DeleteConfirmation from "@/components/DeleteConfirmation"
@@ -234,6 +235,9 @@ export default function Orders() {
   const [cancelTarget, setCancelTarget] = useState(null)
   // "Cancel order" (order and its invoice in one step), separate from the admin's Delete
   const [cancelOrderTarget, setCancelOrderTarget] = useState(null)
+  const [showDrafts, setShowDrafts] = useState(false)
+  const [draftId, setDraftId] = useState(null)
+  const [draftsKey, setDraftsKey] = useState(0)
   const [createOpen, setCreateOpen] = useState(false)
   const [quickCrmOpen, setQuickCrmOpen] = useState(false)
   // Deep link from Performance: /admin/orders?open=<orderId> opens that order
@@ -783,7 +787,7 @@ export default function Orders() {
           <h2 className="text-2xl font-bold tracking-tight">Admin Orders Manager</h2>
         </div>
         <div className="flex gap-2 flex-wrap">
-          <Button onClick={() => setCreateOpen(true)}>
+          <Button onClick={() => { setDraftId(null); setCreateOpen(true) }}>
             <IconPlus className="mr-2 h-4 w-4" />
             Create Order
           </Button>
@@ -797,8 +801,11 @@ export default function Orders() {
       <SectionCards stats={statCards} isLoading={isLoading} compact />
 
       <Tabs
-        value={['All', 'Customer', 'Business'].includes(clientType) ? clientType : 'B2B'}
+        value={showDrafts ? 'Drafts' : ['All', 'Customer', 'Business'].includes(clientType) ? clientType : 'B2B'}
         onValueChange={(v) => {
+          // Drafts: orders saved to finish later (DraftOrders.jsx), not a client type
+          setShowDrafts(v === 'Drafts')
+          if (v === 'Drafts') return
           setClientType(v)
           setB2bClientId('all')
         }}
@@ -817,10 +824,23 @@ export default function Orders() {
           <TabsTrigger value="B2B" className="text-sm rounded-full data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
             B2B Clients
           </TabsTrigger>
+          <TabsTrigger value="Drafts" className="text-sm rounded-full data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
+            Drafts
+          </TabsTrigger>
         </TabsList>
       </Tabs>
 
-      {clientType === 'B2B' && (
+      {showDrafts && (
+        <DraftOrders
+          refreshKey={draftsKey}
+          onContinue={(id) => {
+            setDraftId(id)
+            setCreateOpen(true)
+          }}
+        />
+      )}
+
+      {!showDrafts && clientType === 'B2B' && (
         <div className="rounded-lg border bg-card p-3 space-y-2">
           <div className="text-sm font-semibold">Select a B2B Client</div>
           <p className="text-sm text-muted-foreground">Open a B2B account first, then their orders appear below.</p>
@@ -840,6 +860,7 @@ export default function Orders() {
         </div>
       )}
 
+      {!showDrafts && (
       <DataTable
         columns={columns}
         data={orders}
@@ -853,8 +874,9 @@ export default function Orders() {
         sections={inboxMode ? orderSections : undefined}
         sectionOf={(o) => o.__section}
       />
+      )}
 
-      {!inboxMode && (
+      {!showDrafts && !inboxMode && (
       <div className="flex items-center justify-between gap-3 text-sm text-muted-foreground">
         <span>
           {pagination.total || 0} orders · page {pagination.page || 1} of {pagination.total_pages || 1}
@@ -882,8 +904,16 @@ export default function Orders() {
 
       <CreateOrderWizard
         open={createOpen}
-        onClose={() => setCreateOpen(false)}
-        onCreated={() => fetchOrders(1)}
+        draftId={draftId}
+        onClose={() => {
+          setCreateOpen(false)
+          setDraftId(null)
+          setDraftsKey((k) => k + 1)
+        }}
+        onCreated={() => {
+          fetchOrders(1)
+          setDraftsKey((k) => k + 1)
+        }}
       />
       <QuickCrmOrder
         open={quickCrmOpen}

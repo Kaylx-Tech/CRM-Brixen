@@ -705,7 +705,10 @@ function StepPill({ step, current, onClick }) {
 
 // portal: a signed-in (B2B) customer orders for themselves, so the Customer step is skipped and
 // every request goes to the /client API
-export default function CreateOrderWizard({ open, onClose, onCreated, portal = false }) {
+// A service's key in a saved draft (the same as productKey below)
+const keyOfProduct = (p) => (p.id != null ? `id:${p.id}` : `name:${p.name}`)
+
+export default function CreateOrderWizard({ open, onClose, onCreated, portal = false, draftId = null }) {
   // Staff Operations order without seeing prices (the server prices their orders from the catalogue)
   const showPrices = portal || canViewPrices()
   const firstStep = portal ? 2 : 1
@@ -817,12 +820,43 @@ export default function CreateOrderWizard({ open, onClose, onCreated, portal = f
     }
   }, [])
 
+  // Orders › Drafts › Continue: the saved draft, applied once the customers and services have loaded
+  const [restoreFrom, setRestoreFrom] = useState(null)
+
   useEffect(() => {
     if (!open) return
     resetState()
     loadCustomers()
     loadProducts()
-  }, [open, resetState, loadCustomers, loadProducts])
+    setRestoreFrom(null)
+    if (draftId) {
+      apiRequest(`/admin/orders/drafts/${draftId}`, { label: "Draft", silent: true }).then((res) => {
+        if (res.ok) setRestoreFrom(res.data?.data || null)
+        else setError(res.reason || "Could not open the draft.")
+      })
+    }
+  }, [open, draftId, resetState, loadCustomers, loadProducts])
+
+  useEffect(() => {
+    if (!restoreFrom || !products.length || (!portal && !customers.length)) return
+    const ws = restoreFrom.wizard_state || {}
+    const customerId = ws.customer_id || restoreFrom.user_id
+    const customer = portal ? selectedCustomer : customers.find((c) => String(c.id) === String(customerId))
+    if (customer) setSelectedCustomer(customer)
+    const keys = ws.product_keys || []
+    const names = (restoreFrom.line_items || []).map((i) => i.product_name)
+    setSelectedProducts(products.filter((p) => (keys.length ? keys.includes(keyOfProduct(p)) : names.includes(p.name))))
+    // after the customer: its effect refills the contact fields first
+    setTimeout(() => {
+      setFormValues((prev) => ({ ...prev, ...(ws.form_values || {}), full_name: customer?.full_name || prev.full_name, email: customer?.email || prev.email, phone: customer?.phone || prev.phone }))
+      setFieldValues(ws.field_values || {})
+      setDocMarks(ws.doc_marks || {})
+      setNotes(ws.notes ?? restoreFrom.notes ?? "")
+      setStep(Math.max(firstStep, Number(ws.step || restoreFrom.current_step || firstStep)))
+    }, 0)
+    setDraftOrderId(restoreFrom.id)
+    setRestoreFrom(null)
+  }, [restoreFrom, products, customers, portal, selectedCustomer, firstStep])
 
   useEffect(() => {
     if (!selectedCustomer) return
@@ -983,6 +1017,16 @@ export default function CreateOrderWizard({ open, onClose, onCreated, portal = f
       notes,
       order_id: draftOrderId,
       current_step: currentStep,
+      // Everything needed to continue this draft later (Orders › Drafts); files are not kept
+      wizard_state: {
+        customer_id: selectedCustomer?.id,
+        product_keys: selectedProducts.map((p) => keyOfProduct(p)),
+        form_values: formValues,
+        field_values: fieldValues,
+        doc_marks: docMarks,
+        notes,
+        step: currentStep,
+      },
       amount: selectedSummary.price,
       total: selectedSummary.price,
     }

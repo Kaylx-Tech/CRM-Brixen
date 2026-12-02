@@ -135,6 +135,9 @@ def _upsert_wizard_order(*, body, user_id, is_staff, as_draft=False, own_orders_
         'line_items': line_items,
         'notes': notes,
     }
+    # A draft keeps the wizard as it was (customer, services, every answer) so Orders › Drafts can continue it
+    if as_draft and isinstance(body.get('wizard_state'), dict):
+        checkout_payload['wizard_state'] = body['wizard_state']
     checkout_json = json.dumps(checkout_payload)
     form_json = json.dumps(form_values)
     # orders.status CHECK has no 'Draft' (as in app.py): a draft is Pending + is_draft = 1
@@ -444,6 +447,44 @@ def handle_order_routes(environ, start_response, path, method, user, body, query
             refresh_linked_companies(data['order_form_values'])
 
         return success_response(start_response, data=data)
+
+    # ── Orders › Drafts: GET list, GET one (to continue in the wizard), DELETE one ──
+    if path == '/api/admin/orders/drafts' and method == 'GET':
+        if not is_staff:
+            return error_response(start_response, "Insufficient permissions", status_code=403)
+        where, params = "COALESCE(o.is_draft, 0) = 1", []
+        if own_orders_only:
+            where += " AND o.created_by_id = ?"
+            params.append(user_id)
+        rows = query_db(f"""
+            SELECT o.id, o.order_number, o.service_name, o.total, o.current_step, o.created_at, o.updated_at,
+                   u.full_name AS client_name, u.email AS client_email, cb.full_name AS created_by_name
+            FROM orders o LEFT JOIN users u ON u.id = o.user_id LEFT JOIN users cb ON cb.id = o.created_by_id
+            WHERE {where} ORDER BY COALESCE(o.updated_at, o.created_at) DESC LIMIT 300;
+        """, params) or []
+        return success_response(start_response, data={'drafts': [dict(r) for r in rows]})
+    draft_match = re.match(r'^/api/admin/orders/drafts/(\d+)$', path)
+    if draft_match and method in ('GET', 'DELETE'):
+        if not is_staff:
+            return error_response(start_response, "Insufficient permissions", status_code=403)
+        draft = query_db("SELECT * FROM orders WHERE id = ? AND COALESCE(is_draft, 0) = 1 LIMIT 1;",
+                         (int(draft_match.group(1)),), one=True)
+        if not draft or (own_orders_only and int(draft.get('created_by_id') or 0) != int(user_id or 0)):
+            return error_response(start_response, "Draft not found", status_code=404)
+        if method == 'DELETE':
+            execute_db("DELETE FROM order_line_items WHERE order_id = ?;", (draft['id'],))
+            execute_db("DELETE FROM orders WHERE id = ? AND COALESCE(is_draft, 0) = 1;", (draft['id'],))
+            return success_response(start_response, data={'id': draft['id']}, message="Draft deleted.")
+        try:
+            saved = json.loads(draft.get('checkout_form_json') or '{}') or {}
+        except (TypeError, ValueError):
+            saved = {}
+        return success_response(start_response, data={
+            'id': draft['id'], 'order_number': draft['order_number'], 'user_id': draft['user_id'],
+            'current_step': draft.get('current_step') or 1, 'notes': draft.get('notes') or '',
+            'form_values': saved.get('form_values') or {}, 'line_items': saved.get('line_items') or [],
+            'wizard_state': saved.get('wizard_state') or None,
+        })
 
     # ── POST /api/orders/draft (Wizard draft save) ─────────────────────────
     if path in ('/api/orders/draft', '/api/admin/orders/draft', '/api/client/orders/draft') and method == 'POST':
