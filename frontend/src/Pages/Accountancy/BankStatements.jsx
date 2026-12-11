@@ -15,7 +15,7 @@ import { CATEGORIES, analyse, readStatement, totalsFrom } from './bankImport'
 const fmt = (v, cur) => `${cur === 'GBP' ? '£' : `${cur} `}${Math.abs(v).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const longDate = (v) => (v ? new Date(`${v}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '?')
 
-export default function BankStatements({ periodStart, periodEnd, state, setState, onApply, onSkip }) {
+export default function BankStatements({ periodStart, periodEnd, state, setState, onApply, onSkip, checkOnly }) {
   const { files = [], choices = {}, rates = {} } = state
   const [reading, setReading] = useState(false)
   const [onlyCheck, setOnlyCheck] = useState(false)
@@ -51,7 +51,9 @@ export default function BankStatements({ periodStart, periodEnd, state, setState
       <div>
         <h3 className="text-lg font-semibold tracking-tight">Upload the bank statements</h3>
         <p className="mt-1 text-sm text-muted-foreground">
-          We read them, sort the money in and out, and fill in the next questions for you. Download a CSV or Excel statement from the bank (Wise, Monzo, Starling,
+          {checkOnly
+            ? 'Optional: the figures came from Xero. Upload the statements too and we check that Xero’s bank balance matches the bank (unreconciled lines show up).'
+            : 'We read them, sort the money in and out, and fill in the next questions for you.'} Download a CSV or Excel statement from the bank (Wise, Monzo, Starling,
           Revolut, Tide, Barclays, HSBC…) covering the whole year, one per account. The files stay on this computer; only the totals are used.
         </p>
       </div>
@@ -71,7 +73,7 @@ export default function BankStatements({ periodStart, periodEnd, state, setState
           </Button>
           {!files.length && (
             <Button type="button" variant="ghost" onClick={onSkip}>
-              Skip, I’ll type the totals
+              {checkOnly ? 'Skip' : 'Skip, I’ll type the totals'}
             </Button>
           )}
         </div>

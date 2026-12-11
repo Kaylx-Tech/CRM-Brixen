@@ -9,6 +9,7 @@ import { apiRequest } from '@/lib/api'
 import { toastFail } from '@/lib/toastActions'
 import { COST_GROUPS, n, plan } from './yearEndPlan'
 import BankStatements from './BankStatements'
+import { XeroCheck, XeroStep } from './XeroPanel'
 
 /**
  * Accountancy › Year-end filing, guided: one simple question at a time, in plain words, for someone who knows nothing
@@ -100,6 +101,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
   const [result, setResult] = useState(null)
   const [bankState, setBankState] = useState({})
   const [bankInfo, setBankInfo] = useState(null)
+  const [xero, setXero] = useState({ settings: null, figures: null, used: false })
   const timer = useRef(null)
 
   useEffect(() => {
@@ -119,6 +121,9 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
         first_year: p.last_year ? 'no' : undefined,
       })
     })
+    apiRequest('/admin/accountancy/xero-settings', { silent: true, label: 'Xero' }).then((res) => {
+      if (res.ok) setXero((x) => ({ ...x, settings: res.data.data.settings }))
+    })
   }, [open, companyId])
 
   const set = (k) => (v) => setA((x) => ({ ...x, [k]: v }))
@@ -127,12 +132,13 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
 
   const steps = useMemo(() => {
     const s = ['company', 'traded', 'last_year']
+    if (!dormant && xero.settings?.connected) s.push('xero')
     if (!dormant) s.push('bank', 'money_in', 'money_out', 'equipment')
     s.push('year_end')
     if (!dormant) s.push('tax')
     s.push('about', 'review')
     return s
-  }, [dormant])
+  }, [dormant, xero.settings?.connected])
   const current = steps[Math.min(step, steps.length - 1)]
   const p = useMemo(() => (pre ? plan(a, pre, tax || 0) : null), [a, pre, tax])
 
@@ -264,6 +270,24 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
             )}
           </Question>
         )
+      case 'xero':
+        return (
+          <XeroStep
+            companyId={companyId}
+            periodStart={pre.period_start}
+            periodEnd={pre.period_end}
+            xero={xero}
+            setXero={setXero}
+            onApply={(f) => {
+              // last year's figures come from Xero only when there is no earlier filing and none were typed
+              const prior = !pre.last_year && a.first_year === 'no' && !a.prior_current ? f.prior : {}
+              setA((x) => ({ ...x, ...Object.fromEntries(Object.entries({ ...f.answers, ...prior }).filter(([, v]) => v !== undefined)) }))
+              setXero((x) => ({ ...x, used: true }))
+              setStep((s) => s + 1)
+            }}
+            onSkip={() => setStep((s) => s + 1)}
+          />
+        )
       case 'bank':
         return (
           <BankStatements
@@ -272,17 +296,21 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
             state={bankState}
             setState={setBankState}
             onApply={(answers, info) => {
-              setA((x) => ({ ...x, ...answers }))
-              setBankInfo(info)
+              // with the books from Xero, the statements only check Xero (the review compares them)
+              if (!xero.used) setA((x) => ({ ...x, ...answers }))
+              setBankInfo({ ...info, bank: answers.bank, fromStatements: !xero.used })
               setStep((s) => s + 1)
             }}
             onSkip={() => setStep((s) => s + 1)}
+            checkOnly={xero.used}
           />
         )
       case 'money_in':
         return (
           <Question title="How much money did the company earn?" hint={`Between ${longDate(pre.period_start)} and ${longDate(pre.period_end)}. Count what customers were charged in that time, even if some was paid later.`}>
-            {bankInfo && <Note tone="ok">Filled in from the bank statements. Change anything that is not right.</Note>}
+            {(xero.used || bankInfo?.fromStatements) && (
+              <Note tone="ok">Filled in from {xero.used ? 'the books in Xero' : 'the bank statements'}. Change anything that is not right.</Note>
+            )}
             <Amount label="Sales" hint="Everything customers paid or owe for the company’s work or products." value={a.sales} onChange={set('sales')} autoFocus />
             <Amount label="Other income" hint="Bank interest, grants, anything that is not a sale." value={a.other_income} onChange={set('other_income')} />
           </Question>
@@ -457,6 +485,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
           <Note key={t}>{t}</Note>
         ))}
         {!stops.length && <Note tone="ok">Everything adds up.</Note>}
+        {xero.figures && <XeroCheck answers={a} figures={xero.figures} bankInfo={bankInfo} profitBeforeTax={p.profitBeforeTax} />}
         <label className="flex items-start gap-2.5 text-sm">
           <Checkbox checked={alsoCt} onCheckedChange={(v) => setAlsoCt(!!v)} className="mt-0.5" />
           <span>

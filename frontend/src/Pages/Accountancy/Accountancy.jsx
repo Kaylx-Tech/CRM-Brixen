@@ -12,6 +12,8 @@ import ViewAccount from "./ViewAccount"
 import ChFilingDialog, { ChSettingsDialog } from "./ChFiling"
 import Ct600FilingDialog, { Ct600SettingsDialog } from "./Ct600Filing"
 import YearEndFilingDialog from "./YearEndFiling"
+import { XeroSettingsDialog } from "./XeroPanel"
+import { finishXeroLogin } from "./xeroLogin"
 import { isAdminRole, isManagerOrAbove } from "@/lib/permissions"
 import {
   Dialog,
@@ -75,6 +77,7 @@ const Accountancy = () => {
   const [chSettingsOpen, setChSettingsOpen] = useState(false)
   const [ct600Company, setCt600Company] = useState(null)
   const [ct600SettingsOpen, setCt600SettingsOpen] = useState(false)
+  const [xeroOpen, setXeroOpen] = useState(false)
   const [yearEndCompany, setYearEndCompany] = useState(null)
   const [recordToDelete, setRecordToDelete] = useState(null)
   const [bulkDeleteRows, setBulkDeleteRows] = useState(null)
@@ -150,6 +153,8 @@ const Accountancy = () => {
 
   useEffect(() => {
     loadAccountancyData()
+    // Xero sends the admin back here after its login: finish connecting, then show the Xero settings
+    finishXeroLogin().then((back) => back && setXeroOpen(true))
   }, [])
 
   // ── TanStack Table Column Definitions (Filing Status) ───────────────
@@ -861,6 +866,10 @@ const Accountancy = () => {
               Filing account
             </Button>
           )}
+          <Button variant="outline" onClick={() => setXeroOpen(true)}>
+            <IconSettings className="mr-2 h-4 w-4" />
+            Xero
+          </Button>
           {isAdminRole() && (
             <Button variant="outline" onClick={() => setCt600SettingsOpen(true)}>
               <IconSettings className="mr-2 h-4 w-4" />
@@ -975,6 +984,12 @@ const Accountancy = () => {
         canEditSettings={isAdminRole()}
       />}
       {ct600SettingsOpen && <Ct600SettingsDialog open onClose={() => setCt600SettingsOpen(false)} />}
+      {xeroOpen && <XeroSettingsDialog
+        open
+        onClose={() => setXeroOpen(false)}
+        canEdit={isAdminRole()}
+        companies={filings.map((f) => ({ id: f.company_id || f.id, name: f.company_name || f.name })).filter((c) => c.id)}
+      />}
 
       {/* ── Guided year-end filing (accounts + CT600, plain questions) ─ */}
       {yearEndCompany && <YearEndFilingDialog

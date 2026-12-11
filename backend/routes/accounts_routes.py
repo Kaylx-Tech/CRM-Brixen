@@ -33,6 +33,9 @@ def handle_accountancy_routes(environ, start_response, path, method, user, body,
     # ── Companies House software filing (services/ch_accounts_filing.py) ──────
     if '/ch-filing' in path or path.endswith('/accountancy/ch-settings'):
         return _ch_filing_routes(start_response, path, method, user, body)
+    # ── Xero, read only (services/xero_connect.py) ────────────────────────────
+    if '/xero' in path:
+        return _xero_routes(start_response, path, method, user, body, query)
     # ── HMRC Company Tax Return (services/hmrc_ct600_filing.py) ───────────────
     if '/ct600' in path or path.endswith('/accountancy/hmrc-settings') or path.endswith('/year-end'):
         return _ct600_routes(start_response, path, method, user, body)
@@ -546,6 +549,78 @@ def _ch_filing_routes(start_response, path, method, user, body):
                                  status_code=400)
         return success_response(start_response, data={'submission': sub},
                                 message=sub.get('message') if sub else None)
+    return error_response(start_response, "Not found", status_code=404)
+
+
+def _xero_routes(start_response, path, method, user, body, query):
+    """Accountancy › Xero (read only).
+
+    GET  /api/admin/accountancy/xero-settings              app, connection, organisations, links (never the secret)
+    PUT  /api/admin/accountancy/xero-settings              {client_id, client_secret} (admins)
+    POST /api/admin/accountancy/xero/connect               {redirect} → {url} Xero's login page (admins)
+    POST /api/admin/accountancy/xero/callback              {code, state, redirect} finish connecting (admins)
+    POST /api/admin/accountancy/xero/organisations         read the connected organisations again (admins)
+    POST /api/admin/accountancy/xero/disconnect            (admins)
+    PUT  /api/admin/accountancy/<company>/xero             {tenant_id} which organisation is this company (managers)
+    GET  /api/admin/accountancy/<company>/xero?start=&end= the year's figures and checks from the books
+    """
+    from services import xero_connect as xero
+    role = user.get('role')
+    if role not in ('SUPER_ADMIN', 'ADMIN', 'MANAGER', 'STAFF'):
+        return error_response(start_response, "Staff only", status_code=403)
+    body = body if isinstance(body, dict) else {}
+    admin = role in ('SUPER_ADMIN', 'ADMIN')
+
+    def q(name):
+        v = (query or {}).get(name)
+        return str((v[0] if isinstance(v, list) and v else v) or '').strip()
+
+    def done(data, err, status=400):
+        return error_response(start_response, err, status_code=status) if err else success_response(start_response, data=data)
+
+    if path.endswith('/accountancy/xero-settings'):
+        if method == 'GET':
+            return success_response(start_response, data={'settings': xero.settings()})
+        if method == 'PUT':
+            if not admin:
+                return error_response(start_response, "Only admins can change the Xero app", status_code=403)
+            s, err = xero.save_settings(body)
+            return done({'settings': s}, err)
+        return error_response(start_response, "Method not allowed", status_code=405)
+
+    m = re.search(r'/accountancy/xero/(connect|callback|organisations|disconnect)$', path)
+    if m:
+        if method != 'POST':
+            return error_response(start_response, "Method not allowed", status_code=405)
+        if not admin:
+            return error_response(start_response, "Only admins can connect Xero", status_code=403)
+        action = m.group(1)
+        if action == 'connect':
+            url, err = xero.authorize_url(body.get('redirect'))
+            return done({'url': url}, err)
+        if action == 'callback':
+            s, err = xero.finish(body.get('code'), body.get('state'), body.get('redirect'),
+                                 user.get('name') or user.get('email') or '')
+            return done({'settings': s}, err)
+        if action == 'organisations':
+            _, err = xero.refresh_organisations()
+            return done({'settings': xero.settings()}, err)
+        return success_response(start_response, data={'settings': xero.disconnect()})
+
+    m = re.search(r'/accountancy/(\d+)/xero$', path)
+    if m:
+        company_id = int(m.group(1))
+        if not query_db("SELECT 1 FROM companies WHERE id = ?;", (company_id,), one=True):
+            return error_response(start_response, "Company not found", status_code=404)
+        if method == 'PUT':
+            if role not in ('SUPER_ADMIN', 'ADMIN', 'MANAGER'):
+                return error_response(start_response, "Only managers and admins can link Xero", status_code=403)
+            links, err = xero.link(company_id, str(body.get('tenant_id') or ''))
+            return done({'links': links}, err)
+        if method == 'GET':
+            data, err = xero.figures(company_id, q('start'), q('end'))
+            return done({'figures': data}, err)
+        return error_response(start_response, "Method not allowed", status_code=405)
     return error_response(start_response, "Not found", status_code=404)
 
 
