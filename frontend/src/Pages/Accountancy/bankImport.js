@@ -19,7 +19,48 @@ export const CATEGORIES = [
   { key: 'loan', label: 'Loan received or repaid' },
   { key: 'hmrc', label: 'Paid to (or refunded by) HMRC' },
   { key: 'transfer', label: 'Moved between the company’s own accounts' },
+  { key: 'unknown', label: 'I don’t know (ask the accountant)' },
 ]
+
+/**
+ * Plain questions for the payments the reader could not place ("Who is AZ&H Ltd?"). Each answer is a category above.
+ */
+export const OUT_ANSWERS = [
+  ['cost_freelancers', 'Someone who did work for the company', 'freelancer, contractor, agency'],
+  ['cost_staff', 'Staff wages or salary', 'people employed by the company'],
+  ['cost_software', 'Software, apps or a website', 'subscriptions, hosting, building an app'],
+  ['cost_marketing', 'Ads or marketing', ''],
+  ['cost_office', 'Office, phone, rent or insurance', ''],
+  ['cost_travel', 'Travel', 'trains, flights, taxis, fuel'],
+  ['cost_professional', 'Accountant, lawyer or filing fees', ''],
+  ['cost_materials', 'Goods or materials the company sold on', ''],
+  ['equipment', 'Equipment that lasts', 'laptop, phone, furniture'],
+  ['director_out', 'Me (the director) or my personal spending', 'money taken out, personal bills'],
+  ['dividends', 'A dividend paid to shareholders', ''],
+  ['cost_other', 'Something else for the business', ''],
+  ['unknown', 'I don’t know', 'we’ll ask the accountant'],
+]
+export const IN_ANSWERS = [
+  ['sales', 'A customer paid us', 'payment for the company’s work or products'],
+  ['director_in', 'Me (the director) putting money in', ''],
+  ['loan', 'A loan', ''],
+  ['other_income', 'Interest, a grant or other income', ''],
+  ['cost_other', 'A refund of something we paid', ''],
+  ['unknown', 'I don’t know', 'we’ll ask the accountant'],
+]
+
+/** The money in each category, for the bookkeeping report: [{key, label, total (GBP), items: groups}]. */
+export function categorySummary(groups, choices, rates) {
+  const r = (cur) => (cur === 'GBP' ? 1 : Number(rates?.[cur]?.avg) || 0)
+  const out = {}
+  for (const g of groups) {
+    const key = choices[g.key] || g.category
+    const gbp = r(g.currency) ? g.total / r(g.currency) : 0
+    ;(out[key] ||= { key, label: CATEGORIES.find((c) => c.key === key)?.label || key, total: 0, items: [] }).items.push({ ...g, gbp })
+    out[key].total += gbp
+  }
+  return Object.values(out).sort((x, y) => Math.abs(y.total) - Math.abs(x.total))
+}
 
 const PICK = {
   date: ['date time', 'completed date', 'transaction date', 'posted date', 'posting date', 'value date', 'date'],
@@ -191,7 +232,7 @@ export function guess(key, lines) {
 }
 
 /** Lines of all files, without repeats, inside the financial year; groups; accounts with balances. */
-export function analyse(files, periodStart, periodEnd) {
+export function analyse(files, periodStart, periodEnd, rules = {}) {
   const seen = new Set()
   const all = []
   for (const f of files) {
@@ -230,7 +271,10 @@ export function analyse(files, periodStart, periodEnd) {
   const list = Object.values(groups).map((g) => {
     const total = g.lines.reduce((s, l) => s + l.amount, 0)
     const inn = g.lines.filter((l) => l.amount > 0).reduce((s, l) => s + l.amount, 0)
-    return { ...g, total, moneyIn: inn, moneyOut: total - inn, ...guess(g.name, g.lines) }
+    // what was chosen for this payee last time (saved per company) wins over the guess
+    const known = rules[g.name]
+    const pick = known && CATEGORIES.some((c) => c.key === known) ? { category: known, sure: true, remembered: true } : guess(g.name, g.lines)
+    return { ...g, total, moneyIn: inn, moneyOut: total - inn, ...pick }
   })
   list.sort((x, y) => Math.abs(y.total) - Math.abs(x.total))
   return { accounts, groups: list, lineCount: inYear.length }
@@ -275,6 +319,8 @@ export function totalsFrom(groups, choices, accounts, rates) {
       loan: Math.round(sum.loan || 0),
       fx: Math.round(fx),
       undecided: groups.filter((g) => (choices[g.key] || g.category) === 'decide').length,
+      unknown: groups.filter((g) => (choices[g.key] || g.category) === 'unknown').length,
+      unknownAmount: Math.round(Math.abs(sum.unknown || 0)),
       bad: Number.isNaN(bank) || Number.isNaN(counted),
     },
   }

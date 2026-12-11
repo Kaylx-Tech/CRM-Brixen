@@ -10,6 +10,7 @@ import { toastFail } from '@/lib/toastActions'
 import { COST_GROUPS, n, plan } from './yearEndPlan'
 import BankStatements from './BankStatements'
 import { XeroCheck, XeroStep } from './XeroPanel'
+import BookkeepingReport from './BookkeepingReport'
 
 /**
  * Accountancy › Year-end filing, guided: one simple question at a time, in plain words, for someone who knows nothing
@@ -103,6 +104,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
   const [bankInfo, setBankInfo] = useState(null)
   const [xero, setXero] = useState({ settings: null, figures: null, used: false })
   const timer = useRef(null)
+  const [approvedSig, setApprovedSig] = useState('')
 
   useEffect(() => {
     if (!open || !companyId) return
@@ -121,6 +123,9 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
         first_year: p.last_year ? 'no' : undefined,
       })
     })
+    apiRequest(`/admin/accountancy/${companyId}/bank-rules`, { silent: true, label: 'Bank' }).then((res) => {
+      if (res.ok) setBankState((x) => ({ ...x, rules: res.data.data.rules || {} }))
+    })
     apiRequest('/admin/accountancy/xero-settings', { silent: true, label: 'Xero' }).then((res) => {
       if (res.ok) setXero((x) => ({ ...x, settings: res.data.data.settings }))
     })
@@ -136,7 +141,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
     if (!dormant) s.push('bank', 'money_in', 'money_out', 'equipment')
     s.push('year_end')
     if (!dormant) s.push('tax')
-    s.push('about', 'review')
+    s.push('about', 'report', 'review')
     return s
   }, [dormant, xero.settings?.connected])
   const current = steps[Math.min(step, steps.length - 1)]
@@ -163,6 +168,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
     if (current === 'last_year') return pre?.last_year || a.first_year === 'yes' || (a.first_year === 'no' && a.prior_start && a.prior_end)
     if (current === 'equipment') return a.equipment
     if (current === 'tax') return a.losses && a.associated
+    if (current === 'report') return approved
     if (current === 'about') return (dormant || (a.activity || '').trim().length > 2) && (a.director || '').trim().length > 1 && a.approval_date
     return true
   }
@@ -196,7 +202,18 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
   }
 
   const ready = pre && (pre.ch_ready && (!alsoCt || pre.ct_ready))
-  const stops = p ? [...p.stops, ...(dormant ? [] : taxProblems.filter((t) => !/Accounts:/.test(t) && !/principal activity/i.test(t)))] : []
+  // the director's OK on the bookkeeping report holds only for the figures they saw: any change asks again
+  const sig = p ? JSON.stringify([p.sales, p.otherIncome, p.costTotal, p.depreciation, p.taxForYear, p.netAssets, p.dividends, a.director, pre?.period_end]) : ''
+  const approved = !!sig && approvedSig === sig
+  const stops = p
+    ? [
+        ...p.stops,
+        ...(dormant ? [] : taxProblems.filter((t) => !/Accounts:/.test(t) && !/principal activity/i.test(t))),
+        ...(!dormant && bankInfo?.unknown > 0
+          ? [`${bankInfo.unknown} bank ${bankInfo.unknown === 1 ? 'payment is' : 'payments are'} marked “I don’t know” (£${bankInfo.unknownAmount.toLocaleString('en-GB')}). Ask the accountant what they were, then answer them in the bank statements step.`]
+          : []),
+      ]
+    : []
 
   const body = () => {
     if (!pre || !p) {
@@ -295,7 +312,9 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
             periodEnd={pre.period_end}
             state={bankState}
             setState={setBankState}
-            onApply={(answers, info) => {
+            onApply={(answers, info, rules) => {
+              setBankState((x) => ({ ...x, rules }))
+              apiRequest(`/admin/accountancy/${companyId}/bank-rules`, { method: 'PUT', body: { rules }, silent: true, label: 'Bank' })
               // with the books from Xero, the statements only check Xero (the review compares them)
               if (!xero.used) setA((x) => ({ ...x, ...answers }))
               setBankInfo({ ...info, bank: answers.bank, fromStatements: !xero.used })
@@ -426,6 +445,21 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
             </div>
           </Question>
         )
+      case 'report':
+        return (
+          <BookkeepingReport
+            company={pre.company_name}
+            pre={pre}
+            a={a}
+            p={p}
+            dormant={dormant}
+            bankState={bankState}
+            bankInfo={bankInfo}
+            stops={stops}
+            approved={approved}
+            onApprove={(v) => setApprovedSig(v ? sig : '')}
+          />
+        )
       default:
         return review()
     }
@@ -509,7 +543,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
             </Button>
           )}
           {canSubmit && (
-            <Button className="ml-auto" onClick={file} disabled={!!stops.length || !ready || busy === 'file' || (!dormant && tax === null)}>
+            <Button className="ml-auto" onClick={file} disabled={!!stops.length || !ready || !approved || busy === 'file' || (!dormant && tax === null)}>
               {busy === 'file' ? <IconLoader2 className="size-4 animate-spin" /> : <IconSend className="size-4" />}
               {pre.ch_live ? 'File now' : 'Send test filing'}
             </Button>

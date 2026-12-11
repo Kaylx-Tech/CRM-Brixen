@@ -33,6 +33,10 @@ def handle_accountancy_routes(environ, start_response, path, method, user, body,
     # ── Companies House software filing (services/ch_accounts_filing.py) ──────
     if '/ch-filing' in path or path.endswith('/accountancy/ch-settings'):
         return _ch_filing_routes(start_response, path, method, user, body)
+    # ── Year-end filing › what each bank payee was, remembered per company ───
+    m_rules = re.search(r'/accountancy/(\d+)/bank-rules$', path)
+    if m_rules:
+        return _bank_rules(start_response, int(m_rules.group(1)), method, user, body)
     # ── Xero, read only (services/xero_connect.py) ────────────────────────────
     if '/xero' in path:
         return _xero_routes(start_response, path, method, user, body, query)
@@ -550,6 +554,36 @@ def _ch_filing_routes(start_response, path, method, user, body):
         return success_response(start_response, data={'submission': sub},
                                 message=sub.get('message') if sub else None)
     return error_response(start_response, "Not found", status_code=404)
+
+
+def _bank_rules(start_response, company_id, method, user, body):
+    """GET/PUT /api/admin/accountancy/<company>/bank-rules: {rules: {payee: category}} chosen in the bank statements
+    step of the guided year-end filing, so next year the same payees are sorted without asking."""
+    import json as _json
+    from services import ch_accounts_filing as chf
+    if user.get('role') not in ('SUPER_ADMIN', 'ADMIN', 'MANAGER', 'STAFF'):
+        return error_response(start_response, "Staff only", status_code=403)
+    if not query_db("SELECT 1 FROM companies WHERE id = ?;", (company_id,), one=True):
+        return error_response(start_response, "Company not found", status_code=404)
+    key = f'bank_rules_{company_id}'
+    if method == 'GET':
+        try:
+            rules = _json.loads(chf._setting(key) or '{}')
+        except ValueError:
+            rules = {}
+        return success_response(start_response, data={'rules': rules if isinstance(rules, dict) else {}})
+    if method == 'PUT':
+        got = (body or {}).get('rules') if isinstance(body, dict) else None
+        if not isinstance(got, dict):
+            return error_response(start_response, "rules must be an object", status_code=400)
+        clean = {}
+        for payee, cat in list(got.items())[:3000]:
+            payee, cat = str(payee).strip()[:120], str(cat).strip()
+            if payee and re.fullmatch(r'[a-z_]{2,30}', cat) and cat not in ('decide', 'unknown'):
+                clean[payee] = cat
+        chf._set(key, _json.dumps(clean))
+        return success_response(start_response, data={'rules': clean})
+    return error_response(start_response, "Method not allowed", status_code=405)
 
 
 def _xero_routes(start_response, path, method, user, body, query):

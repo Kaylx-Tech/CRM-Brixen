@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Checkbox } from '@/components/ui/checkbox'
-import { CATEGORIES, analyse, readStatement, totalsFrom } from './bankImport'
+import { CATEGORIES, IN_ANSWERS, OUT_ANSWERS, analyse, readStatement, totalsFrom } from './bankImport'
 
 /**
  * Year-end filing › "Upload bank statements": the files are read in the browser (bankImport.js), the year's lines are
@@ -16,12 +16,12 @@ const fmt = (v, cur) => `${cur === 'GBP' ? '£' : `${cur} `}${Math.abs(v).toLoca
 const longDate = (v) => (v ? new Date(`${v}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '?')
 
 export default function BankStatements({ periodStart, periodEnd, state, setState, onApply, onSkip, checkOnly }) {
-  const { files = [], choices = {}, rates = {} } = state
+  const { files = [], choices = {}, rates = {}, rules = {} } = state
   const [reading, setReading] = useState(false)
   const [onlyCheck, setOnlyCheck] = useState(false)
   const input = useRef(null)
 
-  const result = useMemo(() => (files.length ? analyse(files, periodStart, periodEnd) : null), [files, periodStart, periodEnd])
+  const result = useMemo(() => (files.length ? analyse(files, periodStart, periodEnd, rules) : null), [files, periodStart, periodEnd, rules])
   const foreign = result ? result.accounts.filter((a) => a.currency !== 'GBP') : []
   const ratesOk = foreign.every((a) => ['avg', 'start', 'end'].every((k) => Number(rates[a.currency]?.[k]) > 0))
   const totals = result && ratesOk ? totalsFrom(result.groups, choices, result.accounts, rates) : null
@@ -45,6 +45,18 @@ export default function BankStatements({ periodStart, periodEnd, state, setState
   const remove = (name) => setState((s) => ({ ...s, files: s.files.filter((f) => f.name !== name) }))
 
   const groups = result ? result.groups.filter((g) => !onlyCheck || !g.sure || (choices[g.key] || g.category) === 'decide') : []
+  // payments we could not place, asked as plain questions (answered ones drop out of this list)
+  const toAsk = result ? result.groups.filter((g) => (choices[g.key] || g.category) === 'decide') : []
+  // what to remember for this company next time: every payee's category as accepted with "Use these figures"
+  // (not the ones left as "I don't know")
+  const newRules = () => {
+    const out = { ...rules }
+    for (const g of result.groups) {
+      const cat = choices[g.key] || g.category
+      if (cat !== 'decide' && cat !== 'unknown') out[g.name] = cat
+    }
+    return out
+  }
 
   return (
     <div className="space-y-4">
@@ -147,6 +159,29 @@ export default function BankStatements({ periodStart, periodEnd, state, setState
             </div>
           ))}
 
+          {toAsk.length > 0 && ratesOk && (
+            <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50/60 p-3 dark:border-amber-500/30 dark:bg-amber-500/10">
+              <p className="text-sm font-medium">We need your help with {toAsk.length} {toAsk.length === 1 ? 'payment' : 'payments'}</p>
+              {toAsk.slice(0, 5).map((g) => (
+                <div key={g.key} className="space-y-2 rounded-lg border bg-background p-3">
+                  <p className="text-sm">
+                    {g.total > 0 ? 'Received' : 'Paid'} <strong>{fmt(g.total, g.currency)}</strong> {g.total > 0 ? 'from' : 'to'} <strong>{g.display}</strong>
+                    {g.lines.length > 1 ? ` (${g.lines.length} payments)` : ''}. What was it?
+                  </p>
+                  {g.lines[0]?.reference && <p className="text-xs text-muted-foreground">Reference: {g.lines[0].reference}</p>}
+                  <div className="flex flex-wrap gap-1.5">
+                    {(g.total > 0 ? IN_ANSWERS : OUT_ANSWERS).map(([cat, label, hint]) => (
+                      <Button key={cat} type="button" size="sm" variant="outline" className="h-auto py-1.5 text-left" title={hint || undefined} onClick={() => choose(g.key, cat)}>
+                        {label}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+              {toAsk.length > 5 && <p className="text-xs text-muted-foreground">{toAsk.length - 5} more after these.</p>}
+            </div>
+          )}
+
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-sm font-medium">What is each one? ({result.groups.length})</p>
@@ -166,7 +201,7 @@ export default function BankStatements({ periodStart, periodEnd, state, setState
                       </p>
                       <p className="text-xs text-muted-foreground">
                         {g.lines.length} {g.lines.length === 1 ? 'payment' : 'payments'}
-                        {check && cat !== 'decide' ? ' · our guess, please check' : ''}
+                        {g.remembered && !choices[g.key] ? ' · as last time' : check && cat !== 'decide' ? ' · our guess, please check' : ''}
                       </p>
                     </div>
                     <span className={`text-right tabular-nums ${g.total > 0 ? 'text-emerald-700 dark:text-emerald-400' : ''}`}>
@@ -218,9 +253,14 @@ export default function BankStatements({ periodStart, periodEnd, state, setState
           )}
 
           <div className="flex flex-wrap items-center justify-end gap-3">
-            {totals?.info.undecided > 0 && <span className="text-sm text-amber-700 dark:text-amber-300">Choose what the {totals.info.undecided} highlighted ones are.</span>}
+            {totals?.info.undecided > 0 && <span className="text-sm text-amber-700 dark:text-amber-300">Answer the {totals.info.undecided} questions above first.</span>}
+            {totals?.info.unknown > 0 && !totals.info.undecided && (
+              <span className="text-sm text-amber-700 dark:text-amber-300">
+                {totals.info.unknown} not known: you can go on, but filing waits until the accountant has answered them.
+              </span>
+            )}
             {!ratesOk && <span className="text-sm text-amber-700 dark:text-amber-300">Add the exchange rates.</span>}
-            <Button type="button" onClick={() => onApply(totals.answers, totals.info)} disabled={!totals || totals.info.undecided > 0 || totals.info.bad}>
+            <Button type="button" onClick={() => onApply(totals.answers, totals.info, newRules())} disabled={!totals || totals.info.undecided > 0 || totals.info.bad}>
               Use these figures
             </Button>
           </div>
