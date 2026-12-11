@@ -28,6 +28,14 @@ const COMP_ROWS = [
   { key: 'losses_brought_forward', label: 'Trading losses brought forward' },
 ]
 
+const EXPORTS = [
+  ['services', 'Services'],
+  ['goods', 'Goods'],
+  ['both', 'Goods and services'],
+  ['neither', 'Neither'],
+  ['', 'Not answered'],
+]
+
 const pounds = (v) => {
   const n = Number(v)
   return Number.isFinite(n) ? `£${n.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'
@@ -355,11 +363,24 @@ export default function Ct600FilingDialog({ open, onClose, company, canSubmit, c
                     The company has never traded
                   </label>
                 ) : (
-                  <div className="sm:col-span-3">
-                    <Field label="Principal activity">
-                      <Input value={form.principal_activity || ''} onChange={(e) => set('principal_activity', e.target.value)} placeholder="e.g. Software consultancy" />
-                    </Field>
-                  </div>
+                  <>
+                    <div className="sm:col-span-3">
+                      <Field label="Principal activity">
+                        <Input value={form.principal_activity || ''} onChange={(e) => set('principal_activity', e.target.value)} placeholder="e.g. Software consultancy" />
+                      </Field>
+                    </div>
+                    <div className="sm:col-span-3">
+                      <Field label="Sold to customers outside the UK in this period? (boxes 616-618)">
+                        <div className="flex flex-wrap gap-2">
+                          {EXPORTS.map(([k, l]) => (
+                            <Button key={k} type="button" size="sm" variant={(form.exports || '') === k ? 'default' : 'outline'} onClick={() => set('exports', k)}>
+                              {l}
+                            </Button>
+                          ))}
+                        </div>
+                      </Field>
+                    </div>
+                  </>
                 )}
               </section>
 
@@ -444,6 +465,17 @@ export default function Ct600FilingDialog({ open, onClose, company, canSubmit, c
               )}
 
               <Summary sum={sum} dormant={dormant} />
+
+              <label className="flex items-start gap-2.5 rounded-xl border p-3 text-sm">
+                <Checkbox checked={!!form.loan_to_participators} onCheckedChange={(v) => set('loan_to_participators', !!v)} className="mt-0.5" />
+                <span>
+                  <span className="font-medium">A director or shareholder owed the company money at the period end</span>
+                  <span className="block text-xs text-muted-foreground">
+                    For example an overdrawn director's loan account. Check the loan account balance at the year end before filing: this needs the CT600A
+                    pages (and may mean s455 tax), which this screen does not file yet.
+                  </span>
+                </span>
+              </label>
 
               <section className="space-y-2">
                 <h3 className="text-sm font-semibold">Declaration</h3>

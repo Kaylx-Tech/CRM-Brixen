@@ -67,6 +67,7 @@ DEDUCTIONS = (
     ('income_not_taxable', 'Income not taxable as trading income', 'AdjustmentsOtherIncomeNotTaxable'),
     ('other_deductions', 'Other allowable deductions', 'AdjustmentsOtherDeductions'),
 )
+EXPORT_CHOICES = ('goods', 'services', 'both', 'neither')
 COMP_FIELDS = ('profit_before_tax', 'turnover', 'capital_allowances', 'losses_brought_forward',
                'associated_companies', 'tax_already_paid') + tuple(k for k, _l, _t in ADD_BACKS + DEDUCTIONS)
 
@@ -205,6 +206,10 @@ def normalise(data):
         'principal_activity': re.sub(r'\s+', ' ', str(data.get('principal_activity') or '')).strip()[:300],
         'declarant_name': re.sub(r'\s+', ' ', str(data.get('declarant_name') or '')).strip(),
         'declarant_status': re.sub(r'\s+', ' ', str(data.get('declarant_status') or '')).strip(),
+        # boxes 616-618: did the company sell goods or services to anyone outside the UK (optional)
+        'exports': str(data.get('exports') or '') if str(data.get('exports') or '') in EXPORT_CHOICES else '',
+        # an overdrawn director's or shareholder's loan at the period end needs the CT600A pages (not built yet)
+        'loan_to_participators': bool(data.get('loan_to_participators')),
         'accounts': acc,
         'bad_numbers': [],
     }
@@ -331,6 +336,11 @@ def check(data):
         problems.append('Enter the name of the person making the declaration.')
     if len(d['declarant_status']) < 2:
         problems.append('Enter their status (for example Director, or Agent).')
+    if d['loan_to_participators']:
+        problems.append("A director or shareholder owed the company money at the end of the period (an overdrawn "
+                        "director's loan, or another loan to a participator). That needs the CT600A pages and may mean "
+                        "s455 tax, which this screen cannot file yet: file this return another way, or clear the loan "
+                        "question if the loan was not overdrawn.")
     if d['bad_numbers']:
         problems.append('Some amounts in the tax computation are not numbers. Use whole pounds, for example 1250.')
     for label, key in (('Capital allowances', 'capital_allowances'), ('Losses brought forward', 'losses_brought_forward'),
@@ -598,7 +608,15 @@ def build_ct600(data, irmark='', sender='Agent', accounts_html=None, computation
         recon += _el('TaxAlreadyPaid', _pence(r['tax_already_paid']))
     recon += ('<TaxOutstandingOrOverpaid>' + (_el('TaxOverpaid', _pence(r['overpaid'])) if r['overpaid'] > 0
                                               else _el('TaxOutstanding', _pence(r['outstanding'])))
-              + '</TaxOutstandingOrOverpaid></TaxReconciliation>')
+              + '</TaxOutstandingOrOverpaid>')
+    if d['exports']:
+        recon += ('<ExporterInformation>'
+                  + ('<GoodsExported>yes</GoodsExported>' if d['exports'] in ('goods', 'both') else '')
+                  + ('<ServicesExported>yes</ServicesExported>' if d['exports'] in ('services', 'both') else '')
+                  + ('<NeitherGoodsNorServicesExported>yes</NeitherGoodsNorServicesExported>'
+                     if d['exports'] == 'neither' else '')
+                  + '</ExporterInformation>')
+    recon += '</TaxReconciliation>'
     losses = ''
     if r['loss_arising'] > 0:
         losses = ('<LossesDeficitsAndExcess><AmountArising><LossesOfTradesUK>'
@@ -815,7 +833,7 @@ def prefill(company_id):
         try:
             saved = json.loads(last['data_json'] or '{}')
             for key in ('kind', 'period_start', 'period_end', 'principal_activity', 'declarant_name',
-                        'declarant_status', 'accounts', 'comp', 'never_traded'):
+                        'declarant_status', 'accounts', 'comp', 'never_traded', 'exports'):
                 if key in saved:
                     out[key] = saved[key]
             return out
