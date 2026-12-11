@@ -8,6 +8,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { apiRequest } from '@/lib/api'
 import { toastFail } from '@/lib/toastActions'
 import { COST_GROUPS, n, plan } from './yearEndPlan'
+import BankStatements from './BankStatements'
 
 /**
  * Accountancy › Year-end filing, guided: one simple question at a time, in plain words, for someone who knows nothing
@@ -97,6 +98,8 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
   const [busy, setBusy] = useState('')
   const [alsoCt, setAlsoCt] = useState(true)
   const [result, setResult] = useState(null)
+  const [bankState, setBankState] = useState({})
+  const [bankInfo, setBankInfo] = useState(null)
   const timer = useRef(null)
 
   useEffect(() => {
@@ -124,7 +127,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
 
   const steps = useMemo(() => {
     const s = ['company', 'traded', 'last_year']
-    if (!dormant) s.push('money_in', 'money_out', 'equipment')
+    if (!dormant) s.push('bank', 'money_in', 'money_out', 'equipment')
     s.push('year_end')
     if (!dormant) s.push('tax')
     s.push('about', 'review')
@@ -261,9 +264,25 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
             )}
           </Question>
         )
+      case 'bank':
+        return (
+          <BankStatements
+            periodStart={pre.period_start}
+            periodEnd={pre.period_end}
+            state={bankState}
+            setState={setBankState}
+            onApply={(answers, info) => {
+              setA((x) => ({ ...x, ...answers }))
+              setBankInfo(info)
+              setStep((s) => s + 1)
+            }}
+            onSkip={() => setStep((s) => s + 1)}
+          />
+        )
       case 'money_in':
         return (
           <Question title="How much money did the company earn?" hint={`Between ${longDate(pre.period_start)} and ${longDate(pre.period_end)}. Count what customers were charged in that time, even if some was paid later.`}>
+            {bankInfo && <Note tone="ok">Filled in from the bank statements. Change anything that is not right.</Note>}
             <Amount label="Sales" hint="Everything customers paid or owe for the company’s work or products." value={a.sales} onChange={set('sales')} autoFocus />
             <Amount label="Other income" hint="Bank interest, grants, anything that is not a sale." value={a.other_income} onChange={set('other_income')} />
           </Question>
@@ -296,10 +315,20 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
       case 'year_end':
         return (
           <Question title={`On ${longDate(pre.period_end)}, the last day of the year…`} hint="Use the bank statement for that day.">
+            {bankInfo && (bankInfo.directorOut > 0 || bankInfo.directorIn > 0 || bankInfo.loan !== 0) && (
+              <Note>
+                The bank statements show this year
+                {bankInfo.directorOut > 0 && <> the director took {money(bankInfo.directorOut)}</>}
+                {bankInfo.directorOut > 0 && bankInfo.directorIn > 0 && ' and'}
+                {bankInfo.directorIn > 0 && <> the director put in {money(bankInfo.directorIn)}</>}
+                {bankInfo.loan !== 0 && <> loans of {money(Math.abs(bankInfo.loan))} {bankInfo.loan > 0 ? 'received' : 'repaid'}</>}. Together with what was owed at the start of the year, that
+                gives the director’s balance below.
+              </Note>
+            )}
             <div className="space-y-3">
               <Amount label="Money in the company’s bank accounts" hint="Add all accounts together, in pounds." value={a.bank} onChange={set('bank')} autoFocus />
               {!dormant && <Amount label="Money customers still owed the company" value={a.customers_owe} onChange={set('customers_owe')} />}
-              {!dormant && <Amount label="Bills the company had not paid yet" value={a.bills_unpaid} onChange={set('bills_unpaid')} />}
+              {!dormant && <Amount label="Bills and loans the company still owed" hint="Unpaid supplier bills, and any loan balance." value={a.bills_unpaid} onChange={set('bills_unpaid')} />}
               <Amount label="Money the company owed the director" hint="For example, company costs the director paid from their own pocket and was not paid back yet." value={a.director_owed} onChange={set('director_owed')} />
               <Amount label="Money the director owed the company" hint="If the director took out more than was put in or earned." value={a.director_owes} onChange={set('director_owes')} />
               {!dormant && <Amount label="Corporation Tax from earlier years still not paid" value={a.old_tax_owed} onChange={set('old_tax_owed')} />}
@@ -328,7 +357,12 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
                   <Amount label="How many other companies" hint="They share the lower tax rate band." value={a.associated_count} onChange={set('associated_count')} />
                 )}
               </div>
-              <Amount label="Corporation Tax for this year already paid to HMRC" value={a.tax_paid} onChange={set('tax_paid')} />
+              <Amount
+                label="Corporation Tax for this year already paid to HMRC"
+                hint={bankInfo && bankInfo.hmrc > 0 ? `The bank statements show ${money(bankInfo.hmrc)} paid to HMRC this year: count only what was for this year’s tax.` : undefined}
+                value={a.tax_paid}
+                onChange={set('tax_paid')}
+              />
               <div className="space-y-2">
                 <p className="text-sm font-medium">Did it sell to customers outside the UK?</p>
                 <div className="flex flex-wrap gap-2">
