@@ -1009,3 +1009,59 @@ def latest_by_company():
         JOIN (SELECT company_id, MAX(id) AS id FROM hmrc_ct_submissions GROUP BY company_id) m ON m.id = s.id;
     """) or []
     return {r['company_id']: _row_out(r) for r in rows}
+
+
+def year_end_prefill(company_id):
+    """Starting values for the guided year-end filing (Companies House accounts and the CT600 together): the company,
+    the period to file (the next one Companies House expects, else the year after the last filing), last year's
+    figures from the last filing for the period before, and whether both filing accounts are set up."""
+    ensure_schema()
+    chf.ensure_schema()
+    company = query_db("""
+        SELECT id, name, company_number, utr_number, director, authentication_code, inc_date, accounts_period_start,
+               accounts_made_up_to, accounts_next_due FROM companies WHERE id = ?;""", (company_id,), one=True)
+    if not company:
+        return None
+    company = dict(company)
+
+    def iso(v):
+        return str(v or '')[:10] or None
+
+    start, end = iso(company.get('accounts_period_start')), iso(company.get('accounts_made_up_to'))
+    last_ch = query_db("SELECT data_json, period_start, period_end FROM ch_accounts_submissions WHERE company_id = ? "
+                       "AND status IN ('ACCEPT', 'PENDING') ORDER BY id DESC LIMIT 1;", (company_id,), one=True)
+    last_ct = query_db("SELECT data_json, period_end FROM hmrc_ct_submissions WHERE company_id = ? "
+                       "AND status IN ('ACCEPT', 'PENDING') ORDER BY id DESC LIMIT 1;", (company_id,), one=True)
+    saved_ch = json.loads(last_ch['data_json'] or '{}') if last_ch else {}
+    saved_ct = json.loads(last_ct['data_json'] or '{}') if last_ct else {}
+    if not (start and end) and last_ch and _d(last_ch['period_end']):
+        prev_end = _d(last_ch['period_end'])
+        start = (prev_end + datetime.timedelta(days=1)).isoformat()
+        end = _twelve_months_on(prev_end + datetime.timedelta(days=1)).isoformat()
+    last_year = None
+    if last_ch and start and _d(last_ch['period_end']) == _d(start) - datetime.timedelta(days=1):
+        pl = saved_ch.get('pl') or {}
+        if last_ct and str(last_ct['period_end'] or '')[:10] == str(last_ch['period_end'])[:10]:
+            pl = (saved_ct.get('accounts') or {}).get('pl') or pl
+        last_year = {'period_start': str(last_ch['period_start'] or '')[:10], 'period_end': str(last_ch['period_end'])[:10],
+                     'balance_sheet': saved_ch.get('current') or {}, 'pl': pl, 'employees': saved_ch.get('employees'),
+                     'kind': saved_ch.get('kind')}
+    ch_settings = chf.settings()
+    return {
+        'company_name': company.get('name') or '',
+        'company_number': company.get('company_number') or '',
+        'utr': re.sub(r'\D', '', str(company.get('utr_number') or '')),
+        'director': str(company.get('director') or '').split(',')[0].strip(),
+        'auth_code': company.get('authentication_code') or '',
+        'inc_date': iso(company.get('inc_date')),
+        'period_start': start,
+        'period_end': end,
+        'accounts_next_due': iso(company.get('accounts_next_due')),
+        'last_year': last_year,
+        'principal_activity': saved_ct.get('principal_activity') or '',
+        'ch_ready': bool(ch_settings.get('ready')),
+        'ct_ready': settings()['ready'],
+        'ch_live': bool(ch_settings.get('live')),
+        'ct_live': settings()['live'],
+    }
+

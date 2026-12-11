@@ -11,6 +11,7 @@ import FileAccount from "./FileAcount"
 import ViewAccount from "./ViewAccount"
 import ChFilingDialog, { ChSettingsDialog } from "./ChFiling"
 import Ct600FilingDialog, { Ct600SettingsDialog } from "./Ct600Filing"
+import YearEndFilingDialog from "./YearEndFiling"
 import { isAdminRole, isManagerOrAbove } from "@/lib/permissions"
 import {
   Dialog,
@@ -74,6 +75,7 @@ const Accountancy = () => {
   const [chSettingsOpen, setChSettingsOpen] = useState(false)
   const [ct600Company, setCt600Company] = useState(null)
   const [ct600SettingsOpen, setCt600SettingsOpen] = useState(false)
+  const [yearEndCompany, setYearEndCompany] = useState(null)
   const [recordToDelete, setRecordToDelete] = useState(null)
   const [bulkDeleteRows, setBulkDeleteRows] = useState(null)
   const [isDeleting, setIsDeleting] = useState(false)
@@ -353,6 +355,9 @@ const Accountancy = () => {
                   }}
                 >
                   File Accounts
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setYearEndCompany(item)}>
+                  Year-end filing (guided)
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={() => setChFilingCompany(item)}>
                   File at Companies House
@@ -970,6 +975,16 @@ const Accountancy = () => {
         canEditSettings={isAdminRole()}
       />}
       {ct600SettingsOpen && <Ct600SettingsDialog open onClose={() => setCt600SettingsOpen(false)} />}
+
+      {/* ── Guided year-end filing (accounts + CT600, plain questions) ─ */}
+      {yearEndCompany && <YearEndFilingDialog
+        key={yearEndCompany.id}
+        open
+        onClose={() => { setYearEndCompany(null); loadAccountancyData() }}
+        company={yearEndCompany}
+        canSubmit={isManagerOrAbove()}
+        onFiled={() => loadAccountancyData()}
+      />}
 
       {/* ── View Account / Books Workspace Modal ──────────────────── */}
       {selectedRecord && (

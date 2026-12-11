@@ -34,7 +34,7 @@ def handle_accountancy_routes(environ, start_response, path, method, user, body,
     if '/ch-filing' in path or path.endswith('/accountancy/ch-settings'):
         return _ch_filing_routes(start_response, path, method, user, body)
     # ── HMRC Company Tax Return (services/hmrc_ct600_filing.py) ───────────────
-    if '/ct600' in path or path.endswith('/accountancy/hmrc-settings'):
+    if '/ct600' in path or path.endswith('/accountancy/hmrc-settings') or path.endswith('/year-end'):
         return _ct600_routes(start_response, path, method, user, body)
 
     # ── 1. GET /api/admin/accountancy OR /api/accountancy/filings ─────────
@@ -588,6 +588,13 @@ def _ct600_routes(start_response, path, method, user, body):
         if err:
             return error_response(start_response, err, status_code=400)
         return success_response(start_response, data={'submission': sub})
+
+    m = re.match(r'^/api/(?:admin/)?accountancy/(\d+)/year-end$', path)
+    if m and method == 'GET':
+        found = ct600.year_end_prefill(int(m.group(1)))
+        if not found:
+            return error_response(start_response, "Company not found", status_code=404)
+        return success_response(start_response, data={'prefill': found})
 
     m = re.match(r'^/api/(?:admin/)?accountancy/(\d+)/ct600(?:/(calculate|preview|submit|companies-house))?$', path)
     if not m:
