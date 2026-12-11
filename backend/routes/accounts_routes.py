@@ -30,6 +30,10 @@ def handle_accountancy_routes(environ, start_response, path, method, user, body,
             return True
         return company_row.get('user_id') == user_id
 
+    # ── Companies House software filing (services/ch_accounts_filing.py) ──────
+    if '/ch-filing' in path or path.endswith('/accountancy/ch-settings'):
+        return _ch_filing_routes(start_response, path, method, user, body)
+
     # ── 1. GET /api/admin/accountancy OR /api/accountancy/filings ─────────
     if path in (
         '/api/accountancy',
@@ -456,3 +460,73 @@ def handle_accountancy_routes(environ, start_response, path, method, user, body,
 
     return None
 
+
+
+def _ch_filing_routes(start_response, path, method, user, body):
+    """Accountancy › File at Companies House (software filing through the XML Gateway).
+
+    GET  /api/admin/accountancy/ch-settings              presenter account (never the authentication code)
+    PUT  /api/admin/accountancy/ch-settings              save it (admins)
+    GET  /api/admin/accountancy/<company>/ch-filing      form starting values, earlier submissions, settings
+    POST /api/admin/accountancy/<company>/ch-filing/check    problems that stop the filing
+    POST /api/admin/accountancy/<company>/ch-filing/preview  the iXBRL accounts document (html)
+    POST /api/admin/accountancy/<company>/ch-filing/submit   send it (admins and managers)
+    POST /api/admin/accountancy/ch-filing/<submission>/status  ask Companies House for the result
+    """
+    from services import ch_accounts_filing as chf
+    role = user.get('role')
+    if role not in ('SUPER_ADMIN', 'ADMIN', 'MANAGER', 'STAFF'):
+        return error_response(start_response, "Staff only", status_code=403)
+    body = body if isinstance(body, dict) else {}
+
+    if path.endswith('/accountancy/ch-settings'):
+        if method == 'GET':
+            return success_response(start_response, data={'settings': chf.settings()})
+        if method == 'PUT':
+            if role not in ('SUPER_ADMIN', 'ADMIN'):
+                return error_response(start_response, "Only admins can change the filing account", status_code=403)
+            saved, err = chf.save_settings(body)
+            if err:
+                return error_response(start_response, err, status_code=400)
+            from services.smart_intake import log_activity
+            log_activity(user, 'CH_FILING_SETTINGS', 'settings', None,
+                         f"Companies House filing account saved ({'live' if saved['live'] else 'test'} service)")
+            return success_response(start_response, data={'settings': saved}, message='Filing account saved')
+        return error_response(start_response, "Method not allowed", status_code=405)
+
+    m = re.match(r'^/api/(?:admin/)?accountancy/ch-filing/(\d+)/status$', path)
+    if m and method == 'POST':
+        sub, err = chf.status(int(m.group(1)), user)
+        if err:
+            return error_response(start_response, err, status_code=400)
+        return success_response(start_response, data={'submission': sub})
+
+    m = re.match(r'^/api/(?:admin/)?accountancy/(\d+)/ch-filing(?:/(check|preview|submit))?$', path)
+    if not m:
+        return error_response(start_response, "Not found", status_code=404)
+    company_id, action = int(m.group(1)), m.group(2)
+    if not query_db("SELECT 1 FROM companies WHERE id = ?;", (company_id,), one=True):
+        return error_response(start_response, "Company not found", status_code=404)
+    if not action and method == 'GET':
+        return success_response(start_response, data={
+            'prefill': chf.prefill(company_id),
+            'submissions': chf.submissions(company_id),
+            'settings': chf.settings(),
+        })
+    if method != 'POST':
+        return error_response(start_response, "Method not allowed", status_code=405)
+    if action == 'check':
+        return success_response(start_response, data={'problems': chf.check(body)})
+    if action == 'preview':
+        problems = chf.check(body)
+        return success_response(start_response, data={'html': chf.build_ixbrl(body), 'problems': problems})
+    if action == 'submit':
+        if role not in ('SUPER_ADMIN', 'ADMIN', 'MANAGER'):
+            return error_response(start_response, "Only admins and managers can file at Companies House", status_code=403)
+        sub, problems = chf.submit(company_id, body, user)
+        if problems:
+            return json_response(start_response, {'success': False, 'error': problems[0], 'problems': problems},
+                                 status_code=400)
+        return success_response(start_response, data={'submission': sub},
+                                message=sub.get('message') if sub else None)
+    return error_response(start_response, "Not found", status_code=404)

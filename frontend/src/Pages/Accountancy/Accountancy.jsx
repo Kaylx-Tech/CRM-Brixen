@@ -9,6 +9,8 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
 import { SectionCards } from "../../Layout/StatsCard"
 import FileAccount from "./FileAcount"
 import ViewAccount from "./ViewAccount"
+import ChFilingDialog, { ChSettingsDialog } from "./ChFiling"
+import { isAdminRole, isManagerOrAbove } from "@/lib/permissions"
 import {
   Dialog,
   DialogContent,
@@ -36,7 +38,8 @@ import {
   IconAlertTriangle,
   IconPlus,
   IconBuildingBank,
-  IconFileText
+  IconFileText,
+  IconSettings
 } from "@tabler/icons-react"
 import { toast } from "sonner"
 import { toastUndoableDelete, toastProcessing, toastDone, toastFail } from "@/lib/toastActions"
@@ -66,6 +69,8 @@ const Accountancy = () => {
   const [selectedRecord, setSelectedRecord] = useState(null)
   const [isFileModalOpen, setIsFileModalOpen] = useState(false)
   const [isBooksModalOpen, setIsBooksModalOpen] = useState(false)
+  const [chFilingCompany, setChFilingCompany] = useState(null)
+  const [chSettingsOpen, setChSettingsOpen] = useState(false)
   const [recordToDelete, setRecordToDelete] = useState(null)
   const [bulkDeleteRows, setBulkDeleteRows] = useState(null)
   const [isDeleting, setIsDeleting] = useState(false)
@@ -345,6 +350,9 @@ const Accountancy = () => {
                   }}
                 >
                   File Accounts
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setChFilingCompany(item)}>
+                  File at Companies House
                 </DropdownMenuItem>
               </DropdownMenuGroup>
               <DropdownMenuSeparator />
@@ -824,6 +832,12 @@ const Accountancy = () => {
           <h2 className="text-2xl font-bold tracking-tight">Accountancy</h2>
         </div>
         <div className="flex items-center gap-3">
+          {isAdminRole() && (
+            <Button variant="outline" onClick={() => setChSettingsOpen(true)}>
+              <IconSettings className="mr-2 h-4 w-4" />
+              Filing account
+            </Button>
+          )}
           <Button
             onClick={() => {
               if (filings.length > 0) {
@@ -909,6 +923,18 @@ const Accountancy = () => {
         companies={filings}
         onFileSubmitted={() => loadAccountancyData()}
       />
+
+      {/* ── Companies House software filing ─────────────────────── */}
+      {chFilingCompany && <ChFilingDialog
+        key={chFilingCompany.id}
+        open
+        onClose={() => setChFilingCompany(null)}
+        company={chFilingCompany}
+        canSubmit={isManagerOrAbove()}
+        canEditSettings={isAdminRole()}
+        onFiled={() => loadAccountancyData()}
+      />}
+      {chSettingsOpen && <ChSettingsDialog open onClose={() => setChSettingsOpen(false)} />}
 
       {/* ── View Account / Books Workspace Modal ──────────────────── */}
       {selectedRecord && (
