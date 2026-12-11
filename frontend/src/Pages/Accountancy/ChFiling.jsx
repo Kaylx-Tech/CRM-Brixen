@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
-  IconAlertTriangle,
-  IconCircleCheck,
   IconClockHour4,
   IconEye,
   IconLoader2,
@@ -12,124 +10,19 @@ import {
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
 import { PasswordInput } from '@/components/ui/password-input'
 import { apiRequest } from '@/lib/api'
 import { toastDone, toastFail } from '@/lib/toastActions'
+import { BS_ROWS, PL_ROWS, STATUS, gbp, num, totals, when } from './filingShared'
+import { Field, MoneyTable } from './FilingFields'
 
 /**
  * Accountancy › File at Companies House: micro-entity and dormant accounts sent by software filing
  * (backend services/ch_accounts_filing.py). The team enters the balance sheet; totals are worked out here and
  * again on the server. Preview opens the exact iXBRL document Companies House will receive.
  */
-
-const BS_ROWS = [
-  { key: 'called_up_not_paid', label: 'Called up share capital not paid' },
-  { key: 'fixed_assets', label: 'Fixed assets' },
-  { key: 'current_assets', label: 'Current assets' },
-  { key: 'prepayments', label: 'Prepayments and accrued income' },
-  { key: 'creditors_within', label: 'Creditors: due within one year', minus: true },
-  { key: 'net_current', label: 'Net current assets (liabilities)', total: true },
-  { key: 'total_less_current', label: 'Total assets less current liabilities', total: true },
-  { key: 'creditors_after', label: 'Creditors: due after more than one year', minus: true },
-  { key: 'provisions', label: 'Provisions for liabilities', minus: true },
-  { key: 'accruals', label: 'Accruals and deferred income', minus: true },
-  { key: 'net_assets', label: 'Net assets (liabilities)', total: true },
-  { key: 'equity', label: 'Capital and reserves' },
-]
-const PL_ROWS = [
-  { key: 'turnover', label: 'Turnover' },
-  { key: 'other_income', label: 'Other income' },
-  { key: 'raw_materials', label: 'Cost of raw materials and consumables', minus: true },
-  { key: 'staff_costs', label: 'Staff costs', minus: true },
-  { key: 'depreciation', label: 'Depreciation and amounts written off', minus: true },
-  { key: 'other_charges', label: 'Other charges', minus: true },
-  { key: 'tax', label: 'Tax', minus: true },
-]
-
-const num = (v) => {
-  const t = String(v ?? '').replace(/[£,\s]/g, '')
-  if (!t) return 0
-  const neg = /^\(.*\)$/.test(t)
-  const n = Math.round(Number(t.replace(/[()]/g, '')))
-  return Number.isFinite(n) ? (neg ? -n : n) : NaN
-}
-const gbp = (n) => (Number.isNaN(n) ? '—' : n < 0 ? `(${Math.abs(n).toLocaleString('en-GB')})` : n.toLocaleString('en-GB'))
-
-function totals(v = {}) {
-  const g = (k) => num(v[k])
-  const net_current = g('current_assets') + g('prepayments') - g('creditors_within')
-  const total_less_current = g('called_up_not_paid') + g('fixed_assets') + net_current
-  const net_assets = total_less_current - g('creditors_after') - g('provisions') - g('accruals')
-  return { net_current, total_less_current, net_assets }
-}
-
-const STATUS = {
-  PENDING: { label: 'With Companies House', cls: 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300', icon: IconClockHour4 },
-  PARKED: { label: 'Parked', cls: 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300', icon: IconClockHour4 },
-  ACCEPT: { label: 'Accepted', cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300', icon: IconCircleCheck },
-  REJECT: { label: 'Rejected', cls: 'bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-300', icon: IconAlertTriangle },
-  ERROR: { label: 'Not sent', cls: 'bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-300', icon: IconAlertTriangle },
-  SENDING: { label: 'Sending', cls: 'bg-muted text-muted-foreground', icon: IconLoader2 },
-}
-
-const when = (v) =>
-  v ? new Date(String(v).replace(' ', 'T') + 'Z').toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''
-
-function Field({ label, children, hint }) {
-  return (
-    <div className="space-y-1.5">
-      <Label className="text-xs font-medium text-muted-foreground">{label}</Label>
-      {children}
-      {hint && <p className="text-[11px] text-muted-foreground">{hint}</p>}
-    </div>
-  )
-}
-
-function MoneyTable({ rows, values, prior, setValue, showPrior, computed, computedPrior }) {
-  return (
-    <div className="overflow-x-auto rounded-xl border">
-      <table className="w-full min-w-[520px] text-sm">
-        <thead className="border-b bg-muted/30 text-xs text-muted-foreground">
-          <tr>
-            <th className="px-3 py-2 text-left font-medium" />
-            <th className="w-36 px-3 py-2 text-right font-medium">This year £</th>
-            {showPrior && <th className="w-36 px-3 py-2 text-right font-medium">Last year £</th>}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => (
-            <tr key={r.key} className={`border-b last:border-0 ${r.total ? 'bg-muted/20 font-semibold' : ''}`}>
-              <td className="px-3 py-1.5">
-                {r.label}
-                {r.minus && <span className="ml-1 text-xs text-muted-foreground">(enter as a positive amount)</span>}
-              </td>
-              {[['current', values, computed], ['prior', prior, computedPrior]]
-                .filter(([side]) => side === 'current' || showPrior)
-                .map(([side, vals, comp]) => (
-                  <td key={side} className="px-3 py-1.5 text-right">
-                    {r.total ? (
-                      <span className="tabular-nums">{gbp(comp?.[r.key] ?? 0)}</span>
-                    ) : (
-                      <Input
-                        inputMode="decimal"
-                        className="h-8 text-right tabular-nums"
-                        value={vals?.[r.key] ?? ''}
-                        placeholder="0"
-                        onChange={(e) => setValue(side, r.key, e.target.value)}
-                      />
-                    )}
-                  </td>
-                ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  )
-}
 
 /** Presenter account: the Companies House software-filing login, test or live. Admins only. */
 export function ChSettingsDialog({ open, onClose, onSaved }) {

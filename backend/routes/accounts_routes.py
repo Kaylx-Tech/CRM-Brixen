@@ -33,6 +33,9 @@ def handle_accountancy_routes(environ, start_response, path, method, user, body,
     # ── Companies House software filing (services/ch_accounts_filing.py) ──────
     if '/ch-filing' in path or path.endswith('/accountancy/ch-settings'):
         return _ch_filing_routes(start_response, path, method, user, body)
+    # ── HMRC Company Tax Return (services/hmrc_ct600_filing.py) ───────────────
+    if '/ct600' in path or path.endswith('/accountancy/hmrc-settings'):
+        return _ct600_routes(start_response, path, method, user, body)
 
     # ── 1. GET /api/admin/accountancy OR /api/accountancy/filings ─────────
     if path in (
@@ -246,22 +249,36 @@ def handle_accountancy_routes(environ, start_response, path, method, user, body,
             ORDER BY c.name ASC;
         """)
 
+        from services import hmrc_ct600_filing as ct600
+        latest = ct600.latest_by_company()
+        labels = {'ACCEPT': 'Filed with HMRC', 'REJECT': 'Rejected by HMRC', 'PENDING': 'With HMRC',
+                  'ERROR': 'Not sent', 'SENDING': 'With HMRC'}
+
+        def uk(d):
+            return '/'.join(reversed(str(d or '')[:10].split('-'))) if d else ''
+
         ct600_data = []
+        seen = set()
         for r in rows:
-            utr = r.get('utr_number') or ""
-            if r.get('filing_status') == 'Filed':
-                status = "Nil Return Filed"
-            elif r.get('status') == 'Active':
-                status = "Pending Calculation"
+            if r['id'] in seen:  # one row per company (company_accounts may hold several periods)
+                continue
+            seen.add(r['id'])
+            sub = latest.get(r['id'])
+            if sub:
+                status = labels.get(sub['status'], sub['status'])
+                if sub['test'] and sub['status'] == 'ACCEPT':
+                    status = 'Test filing accepted'
+                period = f"{uk(sub['period_start'])} - {uk(sub['period_end'])}"
+                tax = f"£{float(sub['tax_payable'] or 0):,.2f}"
             else:
-                status = r.get('status') or "Pending"
-            tax = "£0.00"
+                status = r.get('status') if r.get('status') in ('Dissolved', 'Strike off proposed') else 'Not filed'
+                period, tax = '', ''
             ct600_data.append({
                 "id": r['id'],
                 "company_id": r['id'],
                 "company_name": r['company_name'],
-                "utr": utr,
-                "period": "01/06/2024 - 31/05/2025",
+                "utr": r.get('utr_number') or "",
+                "period": period,
                 "tax_due": tax,
                 "status": status
             })
@@ -524,6 +541,89 @@ def _ch_filing_routes(start_response, path, method, user, body):
         if role not in ('SUPER_ADMIN', 'ADMIN', 'MANAGER'):
             return error_response(start_response, "Only admins and managers can file at Companies House", status_code=403)
         sub, problems = chf.submit(company_id, body, user)
+        if problems:
+            return json_response(start_response, {'success': False, 'error': problems[0], 'problems': problems},
+                                 status_code=400)
+        return success_response(start_response, data={'submission': sub},
+                                message=sub.get('message') if sub else None)
+    return error_response(start_response, "Not found", status_code=404)
+
+
+def _ct600_routes(start_response, path, method, user, body):
+    """Accountancy › Company Tax Return (CT600) to HMRC through Corporation Tax online.
+
+    GET  /api/admin/accountancy/hmrc-settings                Government Gateway, vendor and product (never the password)
+    PUT  /api/admin/accountancy/hmrc-settings                save them (admins)
+    GET  /api/admin/accountancy/<company>/ct600              form starting values, earlier returns, settings
+    GET  /api/admin/accountancy/<company>/ct600/companies-house   accounts from the last Companies House filing
+    POST /api/admin/accountancy/<company>/ct600/calculate    the tax computation and problems that stop the return
+    POST /api/admin/accountancy/<company>/ct600/preview      {doc: accounts|computations} the iXBRL document (html)
+    POST /api/admin/accountancy/<company>/ct600/submit       send it (admins and managers)
+    POST /api/admin/accountancy/ct600/<submission>/status    ask HMRC for the answer
+    """
+    from services import hmrc_ct600_filing as ct600
+    role = user.get('role')
+    if role not in ('SUPER_ADMIN', 'ADMIN', 'MANAGER', 'STAFF'):
+        return error_response(start_response, "Staff only", status_code=403)
+    body = body if isinstance(body, dict) else {}
+
+    if path.endswith('/accountancy/hmrc-settings'):
+        if method == 'GET':
+            return success_response(start_response, data={'settings': ct600.settings()})
+        if method == 'PUT':
+            if role not in ('SUPER_ADMIN', 'ADMIN'):
+                return error_response(start_response, "Only admins can change the HMRC filing account", status_code=403)
+            saved, err = ct600.save_settings(body)
+            if err:
+                return error_response(start_response, err, status_code=400)
+            from services.smart_intake import log_activity
+            log_activity(user, 'HMRC_CT_FILING_SETTINGS', 'settings', None,
+                         f"HMRC Corporation Tax filing account saved ({'live' if saved['live'] else 'test'} service)")
+            return success_response(start_response, data={'settings': saved}, message='HMRC filing account saved')
+        return error_response(start_response, "Method not allowed", status_code=405)
+
+    m = re.match(r'^/api/(?:admin/)?accountancy/ct600/(\d+)/status$', path)
+    if m and method == 'POST':
+        sub, err = ct600.status(int(m.group(1)), user)
+        if err:
+            return error_response(start_response, err, status_code=400)
+        return success_response(start_response, data={'submission': sub})
+
+    m = re.match(r'^/api/(?:admin/)?accountancy/(\d+)/ct600(?:/(calculate|preview|submit|companies-house))?$', path)
+    if not m:
+        return error_response(start_response, "Not found", status_code=404)
+    company_id, action = int(m.group(1)), m.group(2)
+    if not query_db("SELECT 1 FROM companies WHERE id = ?;", (company_id,), one=True):
+        return error_response(start_response, "Company not found", status_code=404)
+    if method == 'GET' and not action:
+        return success_response(start_response, data={
+            'prefill': ct600.prefill(company_id),
+            'submissions': ct600.submissions(company_id),
+            'settings': ct600.settings(),
+            'has_companies_house_accounts': bool(ct600.companies_house_accounts(company_id)),
+        })
+    if method == 'GET' and action == 'companies-house':
+        found = ct600.companies_house_accounts(company_id)
+        if not found:
+            return error_response(start_response, "No Companies House filing found for this company", status_code=404)
+        return success_response(start_response, data={'accounts': found})
+    if method != 'POST':
+        return error_response(start_response, "Method not allowed", status_code=405)
+    if action == 'calculate':
+        return success_response(start_response, data={'summary': ct600.summary(body), 'problems': ct600.check(body)})
+    if action == 'preview':
+        doc = str(body.get('doc') or 'computations')
+        if doc == 'accounts':
+            page = ct600.build_accounts(body)
+        elif str(body.get('kind') or '') == 'dormant':
+            return error_response(start_response, "A dormant company's return has no tax computation", status_code=400)
+        else:
+            page = ct600.build_computations(body)
+        return success_response(start_response, data={'html': page, 'problems': ct600.check(body)})
+    if action == 'submit':
+        if role not in ('SUPER_ADMIN', 'ADMIN', 'MANAGER'):
+            return error_response(start_response, "Only admins and managers can file with HMRC", status_code=403)
+        sub, problems = ct600.submit(company_id, body, user)
         if problems:
             return json_response(start_response, {'success': False, 'error': problems[0], 'problems': problems},
                                  status_code=400)

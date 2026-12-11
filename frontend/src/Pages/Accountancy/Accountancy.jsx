@@ -10,6 +10,7 @@ import { SectionCards } from "../../Layout/StatsCard"
 import FileAccount from "./FileAcount"
 import ViewAccount from "./ViewAccount"
 import ChFilingDialog, { ChSettingsDialog } from "./ChFiling"
+import Ct600FilingDialog, { Ct600SettingsDialog } from "./Ct600Filing"
 import { isAdminRole, isManagerOrAbove } from "@/lib/permissions"
 import {
   Dialog,
@@ -71,6 +72,8 @@ const Accountancy = () => {
   const [isBooksModalOpen, setIsBooksModalOpen] = useState(false)
   const [chFilingCompany, setChFilingCompany] = useState(null)
   const [chSettingsOpen, setChSettingsOpen] = useState(false)
+  const [ct600Company, setCt600Company] = useState(null)
+  const [ct600SettingsOpen, setCt600SettingsOpen] = useState(false)
   const [recordToDelete, setRecordToDelete] = useState(null)
   const [bulkDeleteRows, setBulkDeleteRows] = useState(null)
   const [isDeleting, setIsDeleting] = useState(false)
@@ -354,6 +357,9 @@ const Accountancy = () => {
                 <DropdownMenuItem onClick={() => setChFilingCompany(item)}>
                   File at Companies House
                 </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setCt600Company(item)}>
+                  File CT600 with HMRC
+                </DropdownMenuItem>
               </DropdownMenuGroup>
               <DropdownMenuSeparator />
               <DropdownMenuItem
@@ -559,7 +565,7 @@ const Accountancy = () => {
               {item.company_name}
             </button>
             <span className="text-sm text-muted-foreground mt-0.5">
-              UTR: {item.utr || "9876543210"} • Period: {item.period || "01/06/2024 - 31/05/2025"}
+              UTR: {item.utr || "Not added"}{item.period ? ` • Period: ${item.period}` : ""}
             </span>
           </div>
         )
@@ -571,13 +577,13 @@ const Accountancy = () => {
     }),
     columnHelper.accessor("tax_due", {
       header: "Tax Liability",
-      cell: ({ row }) => <span className="text-sm font-bold text-foreground">{row.getValue("tax_due") || "£0.00"}</span>,
+      cell: ({ row }) => <span className="text-sm font-bold text-foreground">{row.getValue("tax_due") || "—"}</span>,
     }),
     columnHelper.accessor("status", {
       header: "Status",
       cell: ({ row }) => {
-        const status = row.getValue("status") || "Pending Calculation"
-        if (status.includes('Filed') || status === 'Nil Return Filed') {
+        const status = row.getValue("status") || "Not filed"
+        if (status.includes('Filed') || status.includes('accepted')) {
           return (
             <Badge className="bg-green-50 text-green-700 dark:bg-green-950 dark:text-green-300">
               {status}
@@ -588,6 +594,16 @@ const Accountancy = () => {
           return (
             <Badge className="bg-rose-50 text-rose-700 dark:bg-rose-950 dark:text-rose-300">
               Dissolved
+            </Badge>
+          )
+        }
+        if (status === 'Not filed') {
+          return <Badge variant="outline" className="text-muted-foreground">Not filed</Badge>
+        }
+        if (status === 'With HMRC') {
+          return (
+            <Badge className="bg-sky-50 text-sky-700 dark:bg-sky-950 dark:text-sky-300">
+              With HMRC
             </Badge>
           )
         }
@@ -616,12 +632,9 @@ const Accountancy = () => {
               variant="outline"
               size="sm"
               className="h-[26px] text-[13px] font-medium"
-              onClick={() => {
-                setSelectedRecord(targetComp)
-                setIsBooksModalOpen(true)
-              }}
+              onClick={() => setCt600Company(targetComp)}
             >
-              Calculate CT600
+              File CT600
             </Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -647,6 +660,9 @@ const Accountancy = () => {
                     }}
                   >
                     File Accounts
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setCt600Company(targetComp)}>
+                    File CT600 with HMRC
                   </DropdownMenuItem>
                 </DropdownMenuGroup>
               </DropdownMenuContent>
@@ -715,9 +731,11 @@ const Accountancy = () => {
       columnKey: "status",
       placeholder: "Status",
       options: [
-        { label: "Pending Calculation", value: "Pending Calculation" },
-        { label: "Nil Return Filed", value: "Nil Return Filed" },
-        { label: "Payment Due", value: "Payment Due" },
+        { label: "Not filed", value: "Not filed" },
+        { label: "With HMRC", value: "With HMRC" },
+        { label: "Filed with HMRC", value: "Filed with HMRC" },
+        { label: "Test filing accepted", value: "Test filing accepted" },
+        { label: "Rejected by HMRC", value: "Rejected by HMRC" },
         { label: "Dissolved", value: "Dissolved" },
         { label: "Strike Off Proposed", value: "Strike off proposed" },
       ]
@@ -745,10 +763,10 @@ const Accountancy = () => {
       ...h,
       id: h.id || h.company_id || `hmrc-${index}`,
       company_id: h.company_id || h.id || index,
-      utr: h.utr || h.utr_number || "9876543210",
-      period: h.period || "01/06/2024 - 31/05/2025",
-      tax_due: h.tax_due || h.tax_liability || "£0.00",
-      status: h.status || (h.company_status === 'Dissolved' ? 'Dissolved' : 'Pending Calculation'),
+      utr: h.utr || h.utr_number || "",
+      period: h.period || "",
+      tax_due: h.tax_due || h.tax_liability || "",
+      status: h.status || (h.company_status === 'Dissolved' ? 'Dissolved' : 'Not filed'),
     }))
   }, [hmrcData, filings])
 
@@ -836,6 +854,12 @@ const Accountancy = () => {
             <Button variant="outline" onClick={() => setChSettingsOpen(true)}>
               <IconSettings className="mr-2 h-4 w-4" />
               Filing account
+            </Button>
+          )}
+          {isAdminRole() && (
+            <Button variant="outline" onClick={() => setCt600SettingsOpen(true)}>
+              <IconSettings className="mr-2 h-4 w-4" />
+              HMRC account
             </Button>
           )}
           <Button
@@ -935,6 +959,17 @@ const Accountancy = () => {
         onFiled={() => loadAccountancyData()}
       />}
       {chSettingsOpen && <ChSettingsDialog open onClose={() => setChSettingsOpen(false)} />}
+
+      {/* ── HMRC Company Tax Return (CT600) ──────────────────────── */}
+      {ct600Company && <Ct600FilingDialog
+        key={ct600Company.id}
+        open
+        onClose={() => { setCt600Company(null); loadAccountancyData() }}
+        company={ct600Company}
+        canSubmit={isManagerOrAbove()}
+        canEditSettings={isAdminRole()}
+      />}
+      {ct600SettingsOpen && <Ct600SettingsDialog open onClose={() => setCt600SettingsOpen(false)} />}
 
       {/* ── View Account / Books Workspace Modal ──────────────────── */}
       {selectedRecord && (

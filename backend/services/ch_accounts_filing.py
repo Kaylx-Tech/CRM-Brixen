@@ -257,8 +257,9 @@ def _gbp(value):
     return f"-£{abs(value):,}" if value < 0 else f"£{value:,}"
 
 
-def check(data):
-    """Problems that stop the filing, in plain English (empty when it can go)."""
+def check(data, need_auth=True):
+    """Problems that stop the filing, in plain English (empty when it can go). need_auth=False for accounts that go
+    somewhere other than Companies House (the HMRC return), which needs no company authentication code."""
     d = normalise(data)
     problems = []
     if len(d['company_name']) < 3:
@@ -266,7 +267,7 @@ def check(data):
     if not company_number_parts(d['company_number']):
         problems.append('Enter a valid company number (8 digits, or SC/NI followed by 6 digits). '
                         'Only companies registered in England and Wales, Scotland or Northern Ireland can file this way.')
-    if not re.fullmatch(r'[A-Z0-9]{6,8}', d['auth_code']):
+    if need_auth and not re.fullmatch(r'[A-Z0-9]{6,8}', d['auth_code']):
         problems.append("Enter the company's authentication code (6 characters).")
     start, end, approved = _date(d['period_start']), _date(d['period_end']), _date(d['approval_date'])
     if not start or not end or end <= start:
@@ -312,8 +313,11 @@ def _long_date(value):
     return f'{d.day} {d.strftime("%B %Y")}' if d else ''
 
 
-def build_ixbrl(data):
-    """The accounts as one self-contained XHTML iXBRL document (str)."""
+def build_ixbrl(data, hmrc=None):
+    """The accounts as one self-contained XHTML iXBRL document (str).
+
+    hmrc: {'principal_activity': ...} when the accounts go to HMRC with a Company Tax Return, whose joint filing checks
+    (3312) also want the legal form of the company and a description of its principal activities."""
     d = normalise(data)
     dormant = d['kind'] == 'dormant'
     number = (company_number_parts(d['company_number']) or ('', '', d['company_number']))[2]
@@ -349,6 +353,8 @@ def build_ixbrl(data):
         ctx('BS_within', d['period_end'], [('core:MaturitiesOrExpirationPeriodsDimension', 'core:WithinOneYear')]),
         ctx('BS_after', d['period_end'], [('core:MaturitiesOrExpirationPeriodsDimension', 'core:AfterOneYear')]),
     ]
+    if hmrc is not None:
+        contexts.append(ctx('FY_legal', fy, [('bus:LegalFormEntityDimension', 'bus:PrivateLimitedCompanyLtd')]))
     trading_member = None
     if dormant:
         trading_member = 'bus:EntityHasNeverTraded' if d['never_traded'] else 'bus:EntityNoLongerTradingButTradedInPast'
@@ -387,6 +393,12 @@ def build_ixbrl(data):
         ('<ix:nonNumeric name="bus:EntityTradingStatus" contextRef="FY_trading"></ix:nonNumeric>' if dormant
          else '<ix:nonNumeric name="bus:EntityTradingStatus" contextRef="FY"></ix:nonNumeric>'),
     ]
+    if hmrc is not None:
+        activity = re.sub(r'\s+', ' ', str(hmrc.get('principal_activity') or '')).strip()
+        hidden += [
+            '<ix:nonNumeric name="bus:LegalFormEntity" contextRef="FY_legal"></ix:nonNumeric>',
+            text('bus:DescriptionPrincipalActivities', 'FY', activity or 'No description of principal activity'),
+        ]
 
     period_word = f'for the year ended {end_text}' if (_date(d['period_end']) - _date(d['period_start'])).days >= 360 \
         else f'for the period ended {end_text}'
