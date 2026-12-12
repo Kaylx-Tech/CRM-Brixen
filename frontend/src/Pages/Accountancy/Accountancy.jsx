@@ -8,6 +8,7 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
 import { SectionCards } from "../../Layout/StatsCard"
 import FileAccount from "./FileAcount"
+import FileAccountsStart from "./FileAccountsStart"
 import ViewAccount from "./ViewAccount"
 import ChFilingDialog, { ChSettingsDialog } from "./ChFiling"
 import Ct600FilingDialog, { Ct600SettingsDialog } from "./Ct600Filing"
@@ -79,6 +80,8 @@ const Accountancy = () => {
   const [ct600SettingsOpen, setCt600SettingsOpen] = useState(false)
   const [xeroOpen, setXeroOpen] = useState(false)
   const [yearEndCompany, setYearEndCompany] = useState(null)
+  const [manualKind, setManualKind] = useState('') // File accounts › Manual filing: 'dormant' or 'micro'
+  const [recordOnly, setRecordOnly] = useState(false) // File accounts › "Just record it"
   const [recordToDelete, setRecordToDelete] = useState(null)
   const [bulkDeleteRows, setBulkDeleteRows] = useState(null)
   const [isDeleting, setIsDeleting] = useState(false)
@@ -967,9 +970,23 @@ const Accountancy = () => {
       </Tabs>
 
       {/* ── File Accounts Modal ──────────────────────────────────── */}
-      <FileAccount
-        isOpen={isFileModalOpen}
+      {isFileModalOpen && !recordOnly && <FileAccountsStart
         onClose={() => setIsFileModalOpen(false)}
+        company={selectedRecord}
+        companies={filings}
+        onManual={(comp, kind) => {
+          setIsFileModalOpen(false)
+          setManualKind(kind)
+          setYearEndCompany(comp)
+        }}
+        onRecordOnly={(comp) => {
+          setSelectedRecord(comp)
+          setRecordOnly(true)
+        }}
+      />}
+      <FileAccount
+        isOpen={isFileModalOpen && recordOnly}
+        onClose={() => { setIsFileModalOpen(false); setRecordOnly(false) }}
         company={selectedRecord}
         companies={filings}
         onFileSubmitted={() => loadAccountancyData()}
@@ -1008,7 +1025,8 @@ const Accountancy = () => {
       {yearEndCompany && <YearEndFilingDialog
         key={yearEndCompany.id}
         open
-        onClose={() => { setYearEndCompany(null); loadAccountancyData() }}
+        manual={manualKind}
+        onClose={() => { setYearEndCompany(null); setManualKind(''); loadAccountancyData() }}
         company={yearEndCompany}
         canSubmit={isManagerOrAbove()}
         onFiled={() => loadAccountancyData()}

@@ -43,6 +43,12 @@ export function totals(v = {}) {
   return { net_current, total_less_current, net_assets }
 }
 
+/** Companies that ordered their accounts first (the oldest order on top), then everyone else as before. */
+export function orderedFirst(all) {
+  const ordered = all.filter((c) => c.accounts_order).sort((a, b) => a.accounts_order.id - b.accounts_order.id)
+  return { ordered, others: all.filter((c) => !c.accounts_order) }
+}
+
 export const STATUS = {
   PENDING: { label: 'With Companies House', cls: 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300', icon: IconClockHour4 },
   PARKED: { label: 'Parked', cls: 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300', icon: IconClockHour4 },

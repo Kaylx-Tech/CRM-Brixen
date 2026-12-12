@@ -33,6 +33,7 @@ export const n = (v) => {
 }
 
 const iso = (d) => d.toISOString().slice(0, 10)
+const ukDate = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
 const addMonths = (dateText, months, days = 0) => {
   const d = new Date(`${dateText}T00:00:00Z`)
   if (Number.isNaN(d.getTime())) return null
@@ -174,9 +175,9 @@ export function plan(a, pre = {}, tax = 0, today = iso(new Date()), returns = []
     warnings.push('For a dormant company the bank balance usually equals the share money paid in.')
   }
   if (due) {
-    if (due.chPenalty) warnings.push(`The accounts were due by ${due.accounts}. Companies House charges a late filing penalty of about £${due.chPenalty}.`)
-    if (due.ctPenalty) warnings.push(`The tax return was due by ${due.ct600}. HMRC charges a late filing penalty of about £${due.ctPenalty}.`)
-    for (const x of payments) if (x.by && today > x.by) warnings.push(`£${Math.round(x.owed).toLocaleString('en-GB')} of tax was due by ${x.by}. HMRC adds interest until it is paid.`)
+    if (due.chPenalty) warnings.push(`The accounts were due by ${ukDate(due.accounts)}. Companies House charges a late filing penalty of about £${due.chPenalty}.`)
+    if (due.ctPenalty) warnings.push(`The tax return was due by ${ukDate(due.ct600)}. HMRC charges a late filing penalty of about £${due.ctPenalty}.`)
+    for (const x of payments) if (x.by && today > x.by) warnings.push(`£${Math.round(x.owed).toLocaleString('en-GB')} of tax was due by ${ukDate(x.by)}. HMRC adds interest until it is paid.`)
   }
   if (n(a.old_tax_owed) > 0) warnings.push('Tax from an earlier year is still unpaid: pay it to HMRC to stop interest.')
 

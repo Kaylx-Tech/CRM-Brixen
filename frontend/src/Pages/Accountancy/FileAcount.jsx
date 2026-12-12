@@ -16,7 +16,6 @@ import {
   SelectContent,
   SelectGroup,
   SelectItem,
-  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
@@ -29,6 +28,8 @@ import { IconCalendar } from '@tabler/icons-react'
 import ToastSave from '@/components/ToastSave'
 import { useFormErrors, parseDate } from '@/lib/validation'
 import { FieldMessage, RequiredMark, invalidProps } from '@/components/FormField'
+import CompanySelect from './CompanySelect'
+import { orderedFirst } from './filingShared'
 
 const FILING_SCHEMA = {
   company_id: { label: 'Company', required: true },
@@ -100,11 +101,9 @@ const InlineDatePicker = ({ dateString, onChange }) => {
 const NO_COMPANIES = []
 
 const FileAccount = ({ isOpen, onClose, company, companies: allCompanies = NO_COMPANIES, onFileSubmitted }) => {
-  // companies that ordered their accounts come first (the oldest order on top), then everyone else as before
-  const { ordered, others, companies } = useMemo(() => {
-    const ordered = allCompanies.filter((c) => c.accounts_order).sort((a, b) => a.accounts_order.id - b.accounts_order.id)
-    const others = allCompanies.filter((c) => !c.accounts_order)
-    return { ordered, others, companies: [...ordered, ...others] }
+  const companies = useMemo(() => {
+    const { ordered, others } = orderedFirst(allCompanies)
+    return [...ordered, ...others]
   }, [allCompanies])
   const [selectedCompanyId, setSelectedCompanyId] = useState('')
   const [accountsType, setAccountsType] = useState('Micro-entity')
@@ -231,10 +230,9 @@ const FileAccount = ({ isOpen, onClose, company, companies: allCompanies = NO_CO
       <Dialog open={isOpen} onOpenChange={(open) => { if (!open && !isSubmitting) handleAttemptClose() }}>
         <DialogContent className="sm:max-w-150 p-0 overflow-hidden">
           <DialogHeader className="p-6 pb-2">
-            <DialogTitle>File Yearly Accounts</DialogTitle>
+            <DialogTitle>Record a filing</DialogTitle>
             <DialogDescription>
-              Complete UK filing checks, then record the Companies House annual accounts for this
-              company.
+              Write down accounts that were filed somewhere else, or where they stand. Nothing is sent from here.
             </DialogDescription>
           </DialogHeader>
 
@@ -243,51 +241,7 @@ const FileAccount = ({ isOpen, onClose, company, companies: allCompanies = NO_CO
               {/* Company * */}
               <div className="space-y-2">
                 <Label htmlFor="company-select">Company <RequiredMark /></Label>
-                <Select
-                  value={String(selectedCompanyId || '')}
-                  onValueChange={handleCompanySelect}
-                >
-                  <SelectTrigger id="company-select" className="w-full">
-                    <SelectValue placeholder="Select company">
-                      {currentCompany
-                        ? `${currentCompany.company_name} ${currentCompany.company_number ? `(${currentCompany.company_number})` : ''}`
-                        : 'Select company'}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent className="max-h-60 w-(--anchor-width) overflow-hidden p-0">
-                    <ScrollArea className="h-60 w-full p-1">
-                      {ordered.length > 0 && (
-                        <SelectGroup>
-                          <SelectLabel>Accounts ordered</SelectLabel>
-                          {ordered.map((c) => (
-                            <SelectItem key={c.id || c.company_id} value={String(c.id || c.company_id)}>
-                              {c.company_name} {c.company_number ? `(${c.company_number})` : ''}
-                              <span className="text-muted-foreground">{c.accounts_order.number}</span>
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      )}
-                      <SelectGroup>
-                        {ordered.length > 0 && others.length > 0 && <SelectLabel>All other companies</SelectLabel>}
-                        {others.map((c) => (
-                          <SelectItem key={c.id || c.company_id} value={String(c.id || c.company_id)}>
-                            {c.company_name} {c.company_number ? `(${c.company_number})` : ''}
-                          </SelectItem>
-                        ))}
-                        {companies.length === 0 && company && (
-                          <SelectItem value={String(company.id || company.company_id)}>
-                            {company.company_name} {company.company_number ? `(${company.company_number})` : ''}
-                          </SelectItem>
-                        )}
-                      </SelectGroup>
-                    </ScrollArea>
-                  </SelectContent>
-                </Select>
-                {currentCompany?.accounts_order && (
-                  <p className="text-sm text-muted-foreground">
-                    Ordered: {currentCompany.accounts_order.service} · {currentCompany.accounts_order.number}
-                  </p>
-                )}
+                <CompanySelect id="company-select" companies={companies} value={selectedCompanyId} current={currentCompany} onChange={handleCompanySelect} />
                 <FieldMessage message={filingErrors.errors.company_id} />
               </div>
 

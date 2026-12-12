@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { IconCheck, IconCopy, IconExternalLink, IconLoader2 } from '@tabler/icons-react'
+import { IconCheck, IconCopy, IconExternalLink, IconLoader2, IconPrinter } from '@tabler/icons-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { apiRequest } from '@/lib/api'
@@ -8,12 +8,39 @@ import { Field } from './FilingFields'
 import { BS_ROWS, gbp, num, totals } from './filingShared'
 
 /**
- * Year-end filing (guided) › "I will file it myself": the finished figures in the order of the balance sheet, to copy
- * into Companies House's own website (WebFiling), then a button that records the accounts as filed
+ * File accounts › Manual filing, and "I will file it myself" in the guided filing: the finished figures laid out and
+ * worded like the Companies House website (WebFiling) to copy into it, then a button that records the accounts as filed
  * (backend record_manual in services/ch_accounts_filing.py). Nothing is sent from here.
  */
 
 const WEBFILING = 'https://www.gov.uk/file-your-company-annual-accounts'
+// the lines as the website words them (its micro-entity balance sheet)
+const WORDING = {
+  current_assets: 'Current assets',
+  creditors_within: 'Creditors: amounts falling due within one year',
+  creditors_after: 'Creditors: amounts falling due after more than one year',
+  net_assets: 'Total net assets (liabilities)',
+}
+const longDate = (v) => (v ? new Date(`${v}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }) : '')
+const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+
+/** The same page on paper (or as a PDF), to keep or to send to the client. */
+function printAccounts({ ch, title, years, lines, employees }) {
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)} · ${esc(ch.company_name)}</title><style>
+    body{font:14px/1.5 system-ui,sans-serif;max-width:700px;margin:32px auto;padding:0 16px;color:#111}h1{font-size:20px;margin:0}h2{font-size:16px;margin:24px 0 8px}
+    table{width:100%;border-collapse:collapse}td,th{padding:6px 4px;border-bottom:1px solid #e5e5e5;text-align:left}.n{text-align:right;white-space:nowrap}tr.total td{font-weight:600}</style></head><body>
+    <p>Registered number ${esc(ch.company_number)}</p><h1>${esc(ch.company_name)}</h1><h2>${esc(title)} as at ${esc(longDate(ch.period_end))}</h2>
+    <table><tr><th></th>${years.map((y) => `<th class="n">${esc(y)} £</th>`).join('')}</tr>${lines
+      .map((l) => `<tr class="${l.total ? 'total' : ''}"><td>${esc(l.label)}</td>${l.shown.map((v) => `<td class="n">${esc(v)}</td>`).join('')}</tr>`)
+      .join('')}</table>
+    ${employees ? `<p>Average number of employees: ${esc(employees)}</p>` : ''}
+    <p>Approved by the board on ${esc(longDate(ch.approval_date))}<br>${esc(ch.director)}, Director</p>
+    <script>window.onload=()=>window.print()</script></body></html>`
+  const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }))
+  window.open(url, '_blank', 'noopener')
+  setTimeout(() => URL.revokeObjectURL(url), 60000)
+}
+
 const ukDate = (v) => (v ? String(v).split('-').reverse().join('/') : '')
 
 /** A value that copies itself when pressed. */
@@ -50,7 +77,7 @@ function Step({ no, title, children }) {
 }
 
 /** ch: the accounts as the software would send them (yearEndPlan). */
-export default function ManualFiling({ companyId, ch, onCancel, onFiled }) {
+export default function ManualFiling({ companyId, ch, canRecord, onCancel, onFiled }) {
   const [confirmation, setConfirmation] = useState('')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
@@ -60,8 +87,15 @@ export default function ManualFiling({ companyId, ch, onCancel, onFiled }) {
   const sides = [ch.current || {}, ...(prior ? [ch.prior || {}] : [])]
   const worked = sides.map((v) => totals(v))
   const amount = (i, r) => (r.total ? worked[i][r.key] : num(sides[i][r.key]))
-  // a company that never traded has a very short form: only the lines that hold something
-  const rows = BS_ROWS.filter((r) => !neverTraded || ['net_assets', 'equity'].includes(r.key) || (!r.total && sides.some((_, i) => amount(i, r))))
+  // only the lines that hold something, and the totals (a company that never traded has a very short form)
+  const rows = BS_ROWS.filter((r) => ['net_assets', 'equity'].includes(r.key) || (r.total && !neverTraded) || (!r.total && sides.some((_, i) => amount(i, r))))
+  const label = (r) => (neverTraded && r.key === 'current_assets' ? 'Cash at bank and in hand' : WORDING[r.key] || r.label)
+  // what is owed is printed in brackets, as on the website
+  const shown = (i, r) => gbp(r.minus && amount(i, r) ? -amount(i, r) : amount(i, r))
+  const title = neverTraded ? 'Dormant Balance Sheet' : 'Micro-entity Balance Sheet'
+  // two year ends in one calendar year (a short period) need the full date to tell them apart
+  const ends = [ch.period_end, ...(prior ? [ch.prior_end] : [])]
+  const years = new Set(ends.map((d) => d.slice(0, 4))).size === ends.length ? ends.map((d) => d.slice(0, 4)) : ends.map(ukDate)
 
   const details = [
     ['Company number', ch.company_number],
@@ -94,7 +128,7 @@ export default function ManualFiling({ companyId, ch, onCancel, onFiled }) {
     <div className="space-y-4 rounded-xl border p-4 text-sm">
       <div>
         <p className="text-base font-semibold">File it yourself at Companies House</p>
-        <p className="text-muted-foreground">Nothing is sent from here. You type these figures on the Companies House website, which is free.</p>
+        <p className="text-muted-foreground">Nothing is sent from here. Copy these figures into the Companies House website, which is free.</p>
       </div>
       <ol className="space-y-4">
         <Step no={1} title="Open the Companies House website and sign in">
@@ -116,23 +150,26 @@ export default function ManualFiling({ companyId, ch, onCancel, onFiled }) {
             ))}
           </div>
         </Step>
-        <Step no={3} title="Copy the balance sheet (whole pounds)">
+        <Step no={3} title={`${title} as at ${longDate(ch.period_end)}`}>
           <div className="overflow-x-auto rounded-lg border">
             <table className="w-full">
               <thead className="border-b bg-muted/30 text-xs text-muted-foreground">
                 <tr>
                   <th className="px-3 py-1.5" />
-                  <th className="px-3 py-1.5 text-right font-medium">This year £</th>
-                  {prior && <th className="px-3 py-1.5 text-right font-medium">Last year £</th>}
+                  {years.map((y) => (
+                    <th key={y} className="px-3 py-1.5 text-right font-medium">
+                      {y} £
+                    </th>
+                  ))}
                 </tr>
               </thead>
               <tbody>
                 {rows.map((r) => (
                   <tr key={r.key} className={`border-b last:border-0 ${r.total ? 'bg-muted/20 font-semibold' : ''}`}>
-                    <td className="px-3 py-1.5">{neverTraded && r.key === 'current_assets' ? 'Cash at bank and in hand' : r.label}</td>
+                    <td className="px-3 py-1.5">{label(r)}</td>
                     {sides.map((_, i) => (
                       <td key={i} className="px-1.5 py-1.5 text-right">
-                        <Copy value={amount(i, r)} shown={gbp(amount(i, r))} />
+                        <Copy value={amount(i, r)} shown={shown(i, r)} />
                       </td>
                     ))}
                   </tr>
@@ -140,21 +177,41 @@ export default function ManualFiling({ companyId, ch, onCancel, onFiled }) {
               </tbody>
             </table>
           </div>
-          <p className="text-xs text-muted-foreground">The website may word a line a little differently. Amounts in brackets are negative; it works out most totals itself, and they should match these.</p>
+          <p className="text-xs text-muted-foreground">
+            Leave every other box empty.{rows.some((r) => r.minus) && ' Creditors are shown in brackets but copied without a minus.'} The totals on the website should match these.
+          </p>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() =>
+              printAccounts({
+                ch,
+                title,
+                years,
+                lines: rows.map((r) => ({ label: label(r), total: r.total, shown: sides.map((_, i) => shown(i, r)) })),
+                employees: neverTraded ? '' : `${ch.employees ?? 0}${prior ? ` (last year ${ch.prior_employees ?? 0})` : ''}`,
+              })
+            }
+          >
+            <IconPrinter className="size-4" /> Print or save as PDF
+          </Button>
         </Step>
         <Step no={4} title="Submit there, then tell us here">
           <Field label="Confirmation or submission number (from the Companies House screen or email)">
-            <Input value={confirmation} onChange={(e) => setConfirmation(e.target.value)} maxLength={60} autoComplete="off" />
+            <Input value={confirmation} onChange={(e) => setConfirmation(e.target.value)} maxLength={60} autoComplete="off" placeholder="e.g. 120-123456" />
           </Field>
           <p className="text-muted-foreground">The company is then marked as filed and the client is told. If Companies House rejects them later, open “File at Companies House” for this company and press “It was rejected”.</p>
         </Step>
       </ol>
       {problem && <p className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive">{problem}</p>}
       <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="outline" onClick={onCancel} disabled={busy}>
-          Not now
-        </Button>
-        <Button onClick={record} disabled={busy}>
+        {onCancel && (
+          <Button variant="outline" onClick={onCancel} disabled={busy}>
+            Not now
+          </Button>
+        )}
+        <Button onClick={record} disabled={busy || !canRecord}>
           {busy ? <IconLoader2 className="size-4 animate-spin" /> : <IconCheck className="size-4" />} I have filed it
         </Button>
       </div>

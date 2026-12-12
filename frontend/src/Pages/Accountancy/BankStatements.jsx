@@ -1,32 +1,64 @@
 import { useMemo, useRef, useState } from 'react'
-import { IconAlertTriangle, IconDownload, IconFileSpreadsheet, IconLoader2, IconUpload, IconX } from '@tabler/icons-react'
+import { IconAlertTriangle, IconCircleCheck, IconDownload, IconFileSpreadsheet, IconLoader2, IconUpload, IconX } from '@tabler/icons-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Checkbox } from '@/components/ui/checkbox'
-import { CATEGORIES, IN_ANSWERS, OUT_ANSWERS, analyse, readStatement, totalsFrom } from './bankImport'
-import { downloadQuerySheet, querySheetRows } from './querySheet'
+import { CATEGORIES, IN_ANSWERS, OUT_ANSWERS, analyse, fileDates, readStatement, summarise, totalsFrom } from './bankImport'
+import { applyComments, downloadQuerySheet, querySheetRows, readQuerySheet } from './querySheet'
 
 /**
  * Year-end filing › "Upload bank statements": the files are read in the browser (bankImport.js), the year's lines are
  * grouped by who was paid, each group gets a category (guessed, then confirmed), and the totals fill the guide's money
  * questions. state/setState live in the guide so the work survives going back and forth between steps.
+ *
+ * Manual filing shows it as two steps: stage="files" (upload, and check the statements cover the year) and
+ * stage="query" (the query sheet: download it for the client, upload it filled in). Between the two only the total per
+ * payee is kept (state.summary), so the sheet can come back days later.
  */
 
 const fmt = (v, cur) => `${cur === 'GBP' ? '£' : `${cur} `}${Math.abs(v).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const longDate = (v) => (v ? new Date(`${v}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '?')
 
-export default function BankStatements({ companyName, periodStart, periodEnd, state, setState, onApply, onSkip, checkOnly }) {
-  const { files = [], choices = {}, rates = {}, rules = {} } = state
+export default function BankStatements({ companyName, periodStart, periodEnd, state, setState, onApply, onSkip, onContinue, checkOnly, stage }) {
+  const { files = [], choices = {}, rates = {}, rules = {}, summary = null, comments = {}, sheet = null, datesOk = false } = state
+  const sheetInput = useRef(null)
+  const [sheetError, setSheetError] = useState('')
   const [reading, setReading] = useState(false)
   const [onlyCheck, setOnlyCheck] = useState(false)
   const input = useRef(null)
 
-  const result = useMemo(() => (files.length ? analyse(files, periodStart, periodEnd, rules) : null), [files, periodStart, periodEnd, rules])
+  const result = useMemo(() => {
+    if (files.length) return analyse(files, periodStart, periodEnd, rules)
+    return summary?.periodStart === periodStart && summary?.periodEnd === periodEnd ? summary : null
+  }, [files, summary, periodStart, periodEnd, rules])
   // one set of rates per currency, however many accounts are in it
   const foreign = result ? result.accounts.filter((a, i, l) => a.currency !== 'GBP' && l.findIndex((x) => x.currency === a.currency) === i) : []
   const ratesOk = foreign.every((a) => ['avg', 'start', 'end'].every((k) => Number(rates[a.currency]?.[k]) > 0))
   const totals = result && ratesOk ? totalsFrom(result.groups, choices, result.accounts, rates) : null
+
+  // what was worked out from the files is out of date once they change
+  const stale = { summary: null, datesOk: false, applied: false, sheet: null }
+
+  // manual filing: do the statements cover the year we need?
+  const dateProblems = []
+  if (stage === 'files' && files.length) {
+    for (const f of files) {
+      if (f.error) continue
+      const d = fileDates(f, periodStart, periodEnd)
+      if (!d.inYear) dateProblems.push({ wrong: true, text: `${f.name} is for ${longDate(d.first)} to ${longDate(d.last)}. That is not this financial year: remove it and add the right one.` })
+    }
+    for (const acc of result?.accounts || []) {
+      const who = result.accounts.length > 1 ? `${acc.names[0]} (${acc.currency})` : 'The statement'
+      if (!acc.count) continue
+      if (!acc.coversStart) dateProblems.push({ text: `${who} starts on ${longDate(acc.first)}. Nothing from ${longDate(periodStart)} until then.` })
+      if (!acc.coversEnd) dateProblems.push({ text: `${who} stops on ${longDate(acc.last)}. Nothing after that until ${longDate(periodEnd)}.` })
+      if (acc.gap) dateProblems.push({ text: `${who} has no lines between ${longDate(acc.gap.from)} and ${longDate(acc.gap.to)}.` })
+      if (Math.abs(acc.missing) >= 1) dateProblems.push({ text: `${who}: the balance and the payments differ by ${fmt(acc.missing, acc.currency)}. A page or a month is missing, or something is in two files.` })
+    }
+  }
+  const wrongFile = dateProblems.some((x) => x.wrong) || files.some((f) => f.error)
+  const anyLines = (result?.lineCount || 0) > 0
 
   const add = async (list) => {
     setReading(true)
@@ -40,13 +72,34 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
       }
     }
     setReading(false)
-    setState((s) => ({ ...s, files: [...(s.files || []).filter((x) => !read.some((r) => r.name === x.name)), ...read] }))
+    setState((s) => ({ ...s, ...stale, files: [...(s.files || []).filter((x) => !read.some((r) => r.name === x.name)), ...read] }))
   }
-  const choose = (key, cat) => setState((s) => ({ ...s, choices: { ...(s.choices || {}), [key]: cat } }))
-  const setRate = (cur, k, v) => setState((s) => ({ ...s, rates: { ...(s.rates || {}), [cur]: { ...(s.rates?.[cur] || {}), [k]: v } } }))
-  const remove = (name) => setState((s) => ({ ...s, files: s.files.filter((f) => f.name !== name) }))
+  const addSheet = async (file) => {
+    setSheetError('')
+    let got
+    try {
+      got = await readQuerySheet(file)
+    } catch {
+      got = { rows: [], error: 'This file could not be read. Save it as an Excel file (.xlsx) and upload it again.' }
+    }
+    if (got.error) return setSheetError(got.error)
+    const done = applyComments(got.rows, result.groups, choices)
+    if (!done.matched) return setSheetError('None of the payments in this sheet belong to these statements. Check that it is the sheet for this company and year.')
+    setState((s) => ({
+      ...s,
+      applied: false,
+      choices: { ...(s.choices || {}), ...done.choices },
+      comments: { ...(s.comments || {}), ...done.comments },
+      sheet: { name: file.name, total: result.groups.filter((g) => (choices[g.key] || g.category) !== 'transfer').length, matched: done.matched, answered: done.answered, unclear: done.unclear, strangers: done.strangers },
+    }))
+  }
+  const choose = (key, cat) => setState((s) => ({ ...s, applied: false, choices: { ...(s.choices || {}), [key]: cat } }))
+  const setRate = (cur, k, v) => setState((s) => ({ ...s, applied: false, rates: { ...(s.rates || {}), [cur]: { ...(s.rates?.[cur] || {}), [k]: v } } }))
+  const remove = (name) => setState((s) => ({ ...s, ...stale, files: s.files.filter((f) => f.name !== name) }))
 
   const groups = result ? result.groups.filter((g) => !onlyCheck || !g.sure || (choices[g.key] || g.category) === 'decide') : []
+  // the ones the client's comment did not settle come first
+  if (stage === 'query') groups.sort((x, y) => (choices[y.key] === 'decide') - (choices[x.key] === 'decide'))
   // payments we could not place, asked as plain questions (answered ones drop out of this list)
   const toAsk = result ? result.groups.filter((g) => (choices[g.key] || g.category) === 'decide') : []
   // what to remember for this company next time: every payee's category as accepted with "Use these figures"
@@ -63,16 +116,23 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
   return (
     <div className="space-y-4">
       <div>
-        <h3 className="text-lg font-semibold tracking-tight">Upload the bank statements</h3>
+        <h3 className="text-lg font-semibold tracking-tight">{stage === 'query' ? 'Query sheet' : stage === 'files' ? 'Add the bank statements' : 'Upload the bank statements'}</h3>
         <p className="mt-1 text-sm text-muted-foreground">
-          {checkOnly
+          {stage === 'query' ? (
+            'Ask the client what each payment was. Download the sheet, let them fill in the Client Comments column, then upload it here.'
+          ) : stage === 'files' ? (
+            <>
+              We need every bank account from <strong className="text-foreground">{longDate(periodStart)}</strong> to <strong className="text-foreground">{longDate(periodEnd)}</strong>. PDF, CSV or Excel from any bank. The files stay
+              on this computer; only the totals are saved.
+            </>
+          ) : (<>{checkOnly
             ? 'Optional: the figures came from Xero. Upload the statements too and we check that Xero’s bank balance matches the bank (unreconciled lines show up).'
             : 'We read them, sort the money in and out, and fill in the next questions for you.'} Use the PDF, CSV or Excel statement from the bank (Wise, Monzo, Starling,
-          Revolut, Tide, Barclays, HSBC…) covering the whole year, one per account. The files stay on this computer; only the totals are used.
+          Revolut, Tide, Barclays, HSBC…) covering the whole year, one per account. The files stay on this computer; only the totals are used.</>)}
         </p>
       </div>
 
-      <div
+      {stage !== 'query' && <div
         className="flex flex-col items-center gap-2 rounded-xl border border-dashed p-5 text-center"
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
@@ -103,15 +163,25 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
             e.target.value = ''
           }}
         />
-      </div>
+      </div>}
 
-      {files.length > 0 && (
+      {stage === 'files' && !files.length && result && (
+        <p className="flex items-start gap-1.5 text-sm text-muted-foreground">
+          <IconCircleCheck className="mt-0.5 size-4 shrink-0 text-emerald-600" /> The totals from the statements added before are saved. Add files again only to change them.
+        </p>
+      )}
+
+      {stage !== 'query' && files.length > 0 && (
         <div className="space-y-1.5">
           {files.map((f) => (
             <div key={f.name} className="flex flex-wrap items-center gap-2 text-sm">
               <IconFileSpreadsheet className="size-4 shrink-0 text-muted-foreground" />
               <span className="truncate">{f.name}</span>
-              {!f.error && <span className="text-muted-foreground">{f.lines.length} lines</span>}
+              {!f.error && (
+                <span className="text-muted-foreground">
+                  {f.lines.length} lines{stage === 'files' && ` · ${longDate(fileDates(f, periodStart, periodEnd).first)} to ${longDate(fileDates(f, periodStart, periodEnd).last)}`}
+                </span>
+              )}
               <button type="button" className="ml-auto text-muted-foreground hover:text-foreground" onClick={() => remove(f.name)} aria-label={`Remove ${f.name}`}>
                 <IconX className="size-4" />
               </button>
@@ -122,9 +192,93 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
         </div>
       )}
 
-      {result && (
+      {stage === 'files' && files.length > 0 && !reading && (
         <>
-          <div className="rounded-xl border">
+          {anyLines && !dateProblems.length && !wrongFile ? (
+            <p className="flex items-start gap-2 rounded-xl border border-emerald-300/60 bg-emerald-50 p-3 text-sm text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200">
+              <IconCircleCheck className="mt-0.5 size-4 shrink-0" />
+              <span>
+                These statements cover the whole year, {longDate(periodStart)} to {longDate(periodEnd)}.
+              </span>
+            </p>
+          ) : (
+            <div className="space-y-2 rounded-xl border border-amber-300/60 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+              <p className="flex items-center gap-2 font-medium">
+                <IconAlertTriangle className="size-4 shrink-0" /> {wrongFile || !anyLines ? 'These are not the right statements yet' : 'Part of the year seems to be missing'}
+              </p>
+              <ul className="list-disc space-y-1 pl-8">
+                {dateProblems.map((x) => (
+                  <li key={x.text}>{x.text}</li>
+                ))}
+                {!anyLines && !dateProblems.length && <li>No payments were found in them.</li>}
+              </ul>
+              {!wrongFile && anyLines && (
+                <label className="flex items-start gap-2 pt-1 pl-6">
+                  <Checkbox checked={datesOk} onCheckedChange={(v) => setState((s) => ({ ...s, datesOk: !!v }))} className="mt-0.5 bg-background" />
+                  <span>That is right: the account was opened or closed then, or there were no payments.</span>
+                </label>
+              )}
+            </div>
+          )}
+          <div className="flex justify-end">
+            <Button
+              type="button"
+              disabled={!anyLines || wrongFile || (dateProblems.length > 0 && !datesOk)}
+              onClick={() => {
+                setState((s) => ({ ...s, summary: summarise(result, periodStart, periodEnd), typed: false }))
+                onContinue()
+              }}
+            >
+              Continue to the query sheet
+            </Button>
+          </div>
+        </>
+      )}
+
+      {stage === 'query' && !result && <p className="text-sm text-muted-foreground">Go back and add the bank statements first.</p>}
+
+      {stage === 'query' && result && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="flex flex-col items-start gap-3 rounded-xl border p-4 text-sm">
+            <p className="font-medium">1. Download it and send it to the client</p>
+            <p className="flex-1 text-muted-foreground">
+              An Excel file with {result.groups.length} {result.groups.length === 1 ? 'name' : 'names'} and our notes. The client writes “Yes” or what the payment was. It can be edited in Excel or Google Sheets.
+            </p>
+            <Button type="button" variant="outline" onClick={() => downloadQuerySheet(companyName, `${longDate(periodStart)} to ${longDate(periodEnd)}`, querySheetRows(result.groups, choices, comments))}>
+              <IconDownload className="size-4" /> Download query sheet
+            </Button>
+          </div>
+          <div className="flex flex-col items-start gap-3 rounded-xl border p-4 text-sm">
+            <p className="font-medium">2. Upload it when the client has filled it in</p>
+            <p className="flex-1 text-muted-foreground">You can close this and come back another day: everything is saved. Or answer the list below yourself.</p>
+            <Button type="button" variant="outline" onClick={() => sheetInput.current?.click()}>
+              <IconUpload className="size-4" /> Upload filled sheet
+            </Button>
+            <input
+              ref={sheetInput}
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files[0]) addSheet(e.target.files[0])
+                e.target.value = ''
+              }}
+            />
+          </div>
+          {sheetError && <p className="text-sm text-red-600 sm:col-span-2 dark:text-red-400">{sheetError}</p>}
+          {sheet && !sheetError && (
+            <p className="text-sm sm:col-span-2">
+              <span className="font-medium">{sheet.name}:</span> {sheet.answered} of {sheet.total} answered by the client.
+              {sheet.unclear > 0 && ` ${sheet.unclear} we could not place: choose them below.`}
+              {sheet.strangers > 0 && ` ${sheet.strangers} rows are not in these statements and were left out.`}
+            </p>
+          )}
+        </div>
+      )}
+
+      {result && stage !== 'files' && (
+        <>
+          {stage !== 'query' && <div className="rounded-xl border">
             {result.accounts.map((acc) => (
               <div key={acc.key} className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b p-3 text-sm last:border-b-0">
                 <span className="font-medium">{acc.currency} account</span>
@@ -154,7 +308,7 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
                 {!acc.hasBalance && <span className="text-amber-700 dark:text-amber-300">No balance column: type the year-end balance on a later step</span>}
               </div>
             ))}
-          </div>
+          </div>}
 
           {foreign.map((acc) => (
             <div key={acc.currency} className="space-y-2 rounded-xl border p-3">
@@ -175,16 +329,16 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
             </div>
           ))}
 
-          {toAsk.length > 0 && ratesOk && (
+          {stage !== 'query' && toAsk.length > 0 && ratesOk && (
             <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50/60 p-3 dark:border-amber-500/30 dark:bg-amber-500/10">
               <p className="text-sm font-medium">We need your help with {toAsk.length} {toAsk.length === 1 ? 'payment' : 'payments'}</p>
               {toAsk.slice(0, 5).map((g) => (
                 <div key={g.key} className="space-y-2 rounded-lg border bg-background p-3">
                   <p className="text-sm">
                     {g.total > 0 ? 'Received' : 'Paid'} <strong>{fmt(g.total, g.currency)}</strong> {g.total > 0 ? 'from' : 'to'} <strong>{g.display}</strong>
-                    {g.lines.length > 1 ? ` (${g.lines.length} payments)` : ''}. What was it?
+                    {g.count > 1 ? ` (${g.count} payments)` : ''}. What was it?
                   </p>
-                  {g.lines[0]?.reference && <p className="text-xs text-muted-foreground">Reference: {g.lines[0].reference}</p>}
+                  {g.reference && <p className="text-xs text-muted-foreground">Reference: {g.reference}</p>}
                   <div className="flex flex-wrap gap-1.5">
                     {(g.total > 0 ? IN_ANSWERS : OUT_ANSWERS).map(([cat, label, hint]) => (
                       <Button key={cat} type="button" size="sm" variant="outline" className="h-auto py-1.5 text-left" title={hint || undefined} onClick={() => choose(g.key, cat)}>
@@ -201,7 +355,7 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-sm font-medium">What is each one? ({result.groups.length})</p>
-              <Button
+              {stage !== 'query' && <Button
                 type="button"
                 size="sm"
                 variant="outline"
@@ -210,7 +364,7 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
                 onClick={() => downloadQuerySheet(companyName, `${longDate(periodStart)} to ${longDate(periodEnd)}`, querySheetRows(result.groups, choices))}
               >
                 <IconDownload className="size-4" /> Query sheet
-              </Button>
+              </Button>}
               <label className="flex items-center gap-2 text-sm">
                 <Checkbox checked={onlyCheck} onCheckedChange={(v) => setOnlyCheck(!!v)} /> Only the ones to check
               </label>
@@ -226,9 +380,10 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
                         {g.display}
                       </p>
                       <p className="text-xs text-muted-foreground">
-                        {g.lines.length} {g.lines.length === 1 ? 'payment' : 'payments'}
+                        {g.count} {g.count === 1 ? 'payment' : 'payments'}
                         {g.remembered && !choices[g.key] ? ' · as last time' : check && cat !== 'decide' ? ' · our guess, please check' : ''}
                       </p>
+                      {comments[g.key] && <p className="mt-0.5 text-xs font-medium">Client: “{comments[g.key]}”</p>}
                     </div>
                     <span className={`text-right tabular-nums ${g.total > 0 ? 'text-emerald-700 dark:text-emerald-400' : ''}`}>
                       {g.total > 0 ? '+' : '−'}
@@ -289,7 +444,7 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
           )}
 
           <div className="flex flex-wrap items-center justify-end gap-3">
-            {totals?.info.undecided > 0 && <span className="text-sm text-amber-700 dark:text-amber-300">Answer the {totals.info.undecided} questions above first.</span>}
+            {totals?.info.undecided > 0 && <span className="text-sm text-amber-700 dark:text-amber-300">{stage === 'query' ? `Choose what the ${totals.info.undecided === 1 ? 'marked payment is' : `${totals.info.undecided} marked payments are`} first.` : `Answer the ${totals.info.undecided} questions above first.`}</span>}
             {totals?.info.unknown > 0 && !totals.info.undecided && (
               <span className="text-sm text-amber-700 dark:text-amber-300">
                 {totals.info.unknown} not known: you can go on, but filing waits until the accountant has answered them.

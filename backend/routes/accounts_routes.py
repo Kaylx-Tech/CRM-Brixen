@@ -642,7 +642,8 @@ def _bank_rules(start_response, company_id, method, user, body):
 
 def _year_end_draft(start_response, company_id, method, user, body):
     """GET/PUT/DELETE /api/admin/accountancy/<company>/year-end-draft: the answers of a guided year-end filing that is
-    not finished, so it can be carried on later. Never the authentication code or the bank statement lines."""
+    not finished, so it can be carried on later. Never the authentication code or the bank statement lines (only the total per payee, so the
+    query sheet can come back from the client days later)."""
     import datetime as _dt
     import json as _json
     from services import ch_accounts_filing as chf
@@ -665,7 +666,7 @@ def _year_end_draft(start_response, company_id, method, user, body):
         if not isinstance(got, dict):
             return error_response(start_response, "draft must be an object", status_code=400)
         keep = {k: got[k] for k in ('answers', 'period_start', 'period_end', 'step', 'choices', 'rates', 'bank_info',
-                                    'also_ct', 'xero_used') if k in got}
+                                    'also_ct', 'xero_used', 'bank_summary', 'bank_comments', 'bank_typed') if k in got}
         if isinstance(keep.get('answers'), dict):
             keep['answers'] = {k: v for k, v in keep['answers'].items() if k != 'auth_code'}
         keep['saved_at'] = _dt.datetime.utcnow().strftime('%Y-%m-%d')

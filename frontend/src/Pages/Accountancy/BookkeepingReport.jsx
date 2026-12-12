@@ -90,12 +90,12 @@ function printReport({ company, pre, a, s, sheet, dormant }) {
   setTimeout(() => URL.revokeObjectURL(url), 60000)
 }
 
-export default function BookkeepingReport({ company, pre, a, p, dormant, bankState, bankInfo, stops, approved, onApprove }) {
+export default function BookkeepingReport({ company, pre, a, p, dormant, bankState, bankInfo, stops, approved, onApprove, noTaxReturn }) {
   const s = sections(p, bankInfo, dormant)
   const sheet = useMemo(() => {
-    if (!bankState?.files?.length) return null
-    const r = analyse(bankState.files, pre.period_start, pre.period_end, bankState.rules)
-    return querySheetRows(r.groups, bankState.choices || {})
+    // a filing carried on another day has the totals per payee, not the statement files
+    const r = bankState?.files?.length ? analyse(bankState.files, pre.period_start, pre.period_end, bankState.rules) : bankState?.summary
+    return r ? querySheetRows(r.groups, bankState.choices || {}, bankState.comments || {}) : null
   }, [bankState, pre.period_start, pre.period_end])
   const period = `${longDate(pre.period_start)} to ${longDate(pre.period_end)}`
 
@@ -180,7 +180,7 @@ export default function BookkeepingReport({ company, pre, a, p, dormant, bankSta
       <label className="flex items-start gap-2.5 rounded-xl border p-3 text-sm">
         <Checkbox checked={approved} onCheckedChange={(v) => onApprove(!!v)} className="mt-0.5" />
         <span>
-          I have checked this report and the figures are right. As director{a.director ? ` (${a.director})` : ''}, I approve these accounts and the tax return to be
+          I have checked this report and the figures are right. As director{a.director ? ` (${a.director})` : ''}, I approve these accounts{noTaxReturn ? '' : ' and the tax return'} to be
           filed. <span className="text-muted-foreground">The director is responsible for them, not the software.</span>
         </span>
       </label>

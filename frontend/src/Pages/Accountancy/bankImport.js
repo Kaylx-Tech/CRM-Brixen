@@ -78,7 +78,8 @@ const PICK = {
 }
 
 const clean = (v) => String(v ?? '').trim()
-const money = (v) => {
+/** A money cell as a number (null when it is not one): 1,250.00, (300), £-5. */
+export const money = (v) => {
   if (v === null || v === undefined || v === '') return null
   if (typeof v === 'number') return v
   const t = String(v).replace(/[£$€,\s]/g, '')
@@ -367,6 +368,25 @@ function mergeParts(parts) {
   return out.sort((x, y) => x.date.localeCompare(y.date) || (x.time && y.time ? x.time.localeCompare(y.time) : 0) || x.seq - y.seq)
 }
 
+function longGap(lines) {
+  for (let i = 1; i < lines.length; i++) {
+    if (Date.parse(lines[i].date) - Date.parse(lines[i - 1].date) > 62 * 86400000) return { from: lines[i - 1].date, to: lines[i].date }
+  }
+  return null
+}
+
+/** Which dates each uploaded file holds, and how many of its lines fall in the financial year. */
+export function fileDates(file, periodStart, periodEnd) {
+  const dates = (file.lines || []).map((l) => l.date).sort()
+  return { first: dates[0], last: dates[dates.length - 1], inYear: dates.filter((d) => d >= periodStart && d <= periodEnd).length }
+}
+
+/** analyse() without the statement lines: the total per payee and the balances, small enough to save with the answers. */
+export function summarise(result, periodStart, periodEnd) {
+  const groups = result.groups.map((g) => ({ ...g, lines: undefined }))
+  return { periodStart, periodEnd, accounts: result.accounts, lineCount: result.lineCount, groups }
+}
+
 /** Lines of all files, without repeats, inside the financial year; groups; accounts with balances. */
 export function analyse(files, periodStart, periodEnd, rules = {}) {
   const split = splitAccounts(files.filter((f) => f.lines?.length)).map((x) => (x.parts.length === 1 ? { ...x, lines: mergeParts(x.parts) } : x))
@@ -395,6 +415,8 @@ export function analyse(files, periodStart, periodEnd, rules = {}) {
       hasBalance,
       // the balance moved by more or less than the lines say: a page or a month is missing (or counted twice)
       missing: hasBalance ? Math.round((closing - opening - moved) * 100) / 100 : 0,
+      // no balance to prove it: two months without a single line may be a missing statement
+      gap: hasBalance ? null : longGap(within),
     }
   })
   const inYear = all.filter((l) => l.date >= periodStart && l.date <= periodEnd)
@@ -412,7 +434,8 @@ export function analyse(files, periodStart, periodEnd, rules = {}) {
     if (known === 'director_out' && total > 0) known = 'director_in'
     else if (known === 'director_in' && total < 0) known = 'director_out'
     const pick = known && CATEGORIES.some((c) => c.key === known) ? { category: known, sure: true, remembered: true } : guess(g.name, g.lines)
-    return { ...g, total, moneyIn: inn, moneyOut: total - inn, ...pick }
+    const gross = g.lines.reduce((s, l) => s + Math.abs(l.amount), 0)
+    return { ...g, total, count: g.lines.length, gross, reference: g.lines[0]?.reference || '', moneyIn: inn, moneyOut: total - inn, ...pick }
   })
   list.sort((x, y) => Math.abs(y.total) - Math.abs(x.total))
   return { accounts, groups: list, lineCount: inYear.length }
@@ -434,7 +457,7 @@ export function totalsFrom(groups, choices, accounts, rates) {
     const cat = choices[g.key] || g.category
     const v = gbp(g.total, g.currency)
     sum[cat] = (sum[cat] || 0) + v
-    if (cat === 'transfer') transferGross += g.lines.reduce((s, l) => s + Math.abs(gbp(l.amount, g.currency)), 0)
+    if (cat === 'transfer') transferGross += gbp(g.gross, g.currency)
   }
   let fx = 0
   for (const a of accounts) {

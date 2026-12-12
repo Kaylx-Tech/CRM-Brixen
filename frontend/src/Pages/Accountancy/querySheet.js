@@ -2,9 +2,11 @@
  * Year-end filing › the query sheet: the bank payments grouped by who was paid (left) and who paid (right), each with
  * what we think it is ("Sales ?") and an empty "Client comments" column, in the layout accountants send to clients
  * (navy title bar, grey headers, totals at the bottom). Written as a real .xlsx with its styles; the zip is built here
- * (stored, no compression) so no extra library is needed.
+ * (stored, no compression) so no extra library is needed. The client fills in the comments and sends the file back:
+ * readQuerySheet() and applyComments() turn them into our categories; what they cannot place is left for the team.
  */
-import { CATEGORIES } from './bankImport'
+import * as XLSX from 'xlsx'
+import { CATEGORIES, money } from './bankImport'
 
 const ANALYSIS = {
   sales: 'Sales',
@@ -29,13 +31,13 @@ const ANALYSIS = {
 }
 
 /** {payments, receipts}: rows [{description, amount, currency, analysis}] largest first; transfers left out. */
-export function querySheetRows(groups, choices = {}) {
+export function querySheetRows(groups, choices = {}, comments = {}) {
   const payments = []
   const receipts = []
   for (const g of groups) {
     const cat = choices[g.key] || g.category
     if (cat === 'transfer') continue
-    const confirmed = !!choices[g.key] || g.remembered
+    const confirmed = (!!choices[g.key] && choices[g.key] !== 'decide') || g.remembered
     let analysis = ANALYSIS[cat] || ''
     if (cat === 'cost_bank' && g.total > 0) analysis = 'Charges refund'
     if (analysis && !confirmed) analysis += ' ?'
@@ -51,11 +53,123 @@ export function querySheetRows(groups, choices = {}) {
       .trim()
     if (/[a-z]/.test(description)) description = description.replace(/\s+[A-Z0-9][A-Z0-9.-]{3,}$/, '').trim()
     description = description || g.display
-    const row = { description, amount: Math.round(g.total * 100) / 100, currency: g.currency, analysis, count: g.lines.length, key: g.key }
+    const row = { description, amount: Math.round(g.total * 100) / 100, currency: g.currency, analysis, comment: comments[g.key] || '', count: g.count, key: g.key }
     ;(g.total < 0 ? payments : receipts).push(row)
   }
   const big = (x, y) => Math.abs(y.amount) - Math.abs(x.amount)
   return { payments: payments.sort(big), receipts: receipts.sort(big) }
+}
+
+// ── the filled sheet, back from the client ────────────────────────────────────────────────────────────────────────
+
+const YES = /^(yes|yep|yeah|y|ok|okay|correct|right|agreed|confirm(ed)?|true)[\s.!,]*$/i
+const OUT_WORDS = [
+  ['dividends', /dividend/],
+  ['loan', /\bloan\b/],
+  ['director_out', /withdraw|drawing|personal|\bdirector\b|own use|family|\bcash out\b/],
+  ['transfer', /transfer|own account|other account|conversion|converted/],
+  ['cost_freelancers', /freelanc|contractor|outsourc|commission/],
+  ['cost_staff', /salar|wage|payroll|\bstaff\b|employee/],
+  ['cost_software', /software|\bapps?\b|web ?site|\bweb\b|hosting|domain|subscription|\bcrm\b|development/],
+  ['cost_marketing', /advert|\bads?\b|marketing|promotion/],
+  ['cost_office', /\brent\b|office|telephone|\bphone\b|internet|utilit|insurance|stationery|postage/],
+  ['cost_travel', /travel|flight|hotel|\btrain\b|taxi|\buber\b|fuel|petrol|vehicle|parking/],
+  ['cost_professional', /accountan|legal|solicitor|professional|companies house|filing fee|consultan/],
+  ['cost_bank', /bank (charge|fee)|transaction fee|^charges?$|^fees?$|stripe (charge|fee)/],
+  ['cost_entertaining', /entertain|\bmeals?\b|\bfood\b|\bgifts?\b|lunch|dinner/],
+  ['equipment', /laptop|computer|equipment|furniture|machine|printer/],
+  ['hmrc', /\bhmrc\b|\btax\b|\bvat\b|\bpaye\b/],
+  ['cost_materials', /\bdata\b|stock|\bgoods\b|material|purchase|inventory|supplier/],
+  ['cost_other', /general|misc|other business/],
+]
+const IN_WORDS = [
+  ['loan', /\bloan\b/],
+  ['director_in', /\bdirector\b|own money|personal|capital|invest/],
+  ['transfer', /transfer|own account|other account|conversion|converted/],
+  ['cost_bank', /cash ?back|charges? refund|fee refund/],
+  ['cost_other', /^refund|refund from|refund of/],
+  ['other_income', /interest|\bgrant\b/],
+  ['hmrc', /\bhmrc\b|\btax\b|\bvat\b/],
+  ['sales', /\bsales?\b|client|customer|invoice|service|project|income|revenue/],
+]
+
+/**
+ * What the client's comment says a payment was: a category, 'yes' (our note is right) or null when it is not clear. A
+ * comment that fits two categories, or says what it is not, is not clear: a person decides.
+ */
+export function commentCategory(comment, moneyIn) {
+  const t = String(comment || '').trim().toLowerCase().replace(/[’`]/g, "'")
+  if (!t) return null
+  if (YES.test(t)) return 'yes'
+  if (/\bnot?\b|n't\b|\?/.test(t)) return null
+  if (/director'?s?'? loan/.test(t)) return moneyIn ? 'director_in' : 'director_out'
+  const hits = (moneyIn ? IN_WORDS : OUT_WORDS).filter(([, re]) => re.test(t)).map(([k]) => k)
+  return hits.length === 1 ? hits[0] : null
+}
+
+/** The rows of a query sheet file: [{description, amount, currency, analysis, comment}], or an error. */
+export async function readQuerySheet(file) {
+  const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' })
+  for (const name of wb.SheetNames) {
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: '' })
+    const low = (v) => String(v ?? '').trim().toLowerCase()
+    const at = rows.findIndex((r) => r.some((c) => low(c) === 'description') && r.some((c) => /^(client )?comments?$/.test(low(c))))
+    if (at < 0) continue
+    const head = rows[at].map(low)
+    const starts = head.map((h, i) => (h === 'description' ? i : -1)).filter((i) => i >= 0)
+    const out = []
+    starts.forEach((from, s) => {
+      const to = starts[s + 1] ?? head.length
+      const col = (re) => head.findIndex((h, i) => i > from && i < to && re.test(h))
+      const [cAmount, cAnalysis, cBank, cComment] = [col(/^amount$/), col(/^analysis$/), col(/bank|currency/), col(/comment/)]
+      for (const r of rows.slice(at + 1)) {
+        const description = String(r[from] ?? '').trim()
+        const amount = money(r[cAmount])
+        if (!description || /^total\b/i.test(description) || amount === null) continue
+        out.push({ description, amount, currency: String(r[cBank] ?? '').trim().toUpperCase(), analysis: String(r[cAnalysis] ?? '').trim(), comment: String(r[cComment] ?? '').trim() })
+      }
+    })
+    if (out.length) return { rows: out, error: null }
+  }
+  return { rows: [], error: 'This does not look like the query sheet. Upload the Excel file you downloaded here, with the Client Comments column filled in.' }
+}
+
+/**
+ * The client's comments put on our payments. Returns {choices, comments, matched, answered, unclear, strangers}:
+ * strangers are rows of the sheet that are not payments of this year (another company's or an old sheet).
+ */
+export function applyComments(rows, groups, choices = {}) {
+  const ours = querySheetRows(groups, choices)
+  const left = [...ours.payments, ...ours.receipts]
+  const same = (x, y) => x.trim().toLowerCase().replace(/\s+/g, ' ') === y.trim().toLowerCase().replace(/\s+/g, ' ')
+  const out = { choices: {}, comments: {}, matched: 0, answered: 0, unclear: 0, strangers: 0 }
+  for (const r of rows) {
+    const i = left.findIndex((o) => same(o.description, r.description) && (!r.currency || o.currency === r.currency) && Math.abs(o.amount - r.amount) < 0.011)
+    if (i < 0) {
+      out.strangers++
+      continue
+    }
+    const [o] = left.splice(i, 1)
+    out.matched++
+    if (!r.comment) continue
+    out.answered++
+    out.comments[o.key] = r.comment.slice(0, 300)
+    const g = groups.find((x) => x.key === o.key)
+    let cat = commentCategory(r.comment, g.total > 0)
+    if (cat === 'yes') {
+      const now = choices[g.key] || g.category
+      const note = r.analysis.replace(/\s*\?\s*$/, '')
+      // the note beside it counts, also when the client corrected it
+      cat = commentCategory(note, g.total > 0) || now
+      if (Object.entries(ANALYSIS).some(([k, v]) => v === note && k === now) || cat === 'yes') cat = now
+      if (!note) cat = null
+    }
+    if (!cat || cat === 'decide' || cat === 'unknown') {
+      out.choices[o.key] = 'decide'
+      out.unclear++
+    } else out.choices[o.key] = cat
+  }
+  return out
 }
 
 export const categoryLabel = (key) => CATEGORIES.find((c) => c.key === key)?.label || key
@@ -84,6 +198,11 @@ const STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`
 
+// a list to pick from in Client Comments; anything else can be typed too
+const OUT_LIST = 'Yes,Salary,Freelancer,Software or website,Advertising,Office or phone,Travel,Goods or data bought,Accountant or legal fee,Bank charges,Equipment,Withdrawal by director,Dividend,Loan,Transfer to own account'
+const IN_LIST = 'Yes,Sale to a customer,Money from the director,Loan,Refund of a payment,Interest,Transfer from own account'
+const pick = (ref, list) => `<dataValidation type="list" allowBlank="1" showErrorMessage="0" sqref="${ref}"><formula1>"${list}"</formula1></dataValidation>`
+
 function sheetXml(title, subtitle, { payments, receipts }, strings) {
   const rows = {}
   const sid = (v) => {
@@ -102,7 +221,7 @@ function sheetXml(title, subtitle, { payments, receipts }, strings) {
 
   text('C', 3, title, 1)
   for (const c of ['D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M']) blank(c, 3, 1)
-  if (subtitle) text('C', 4, subtitle, 0)
+  if (subtitle) text('C', 4, `${subtitle}. In Client Comments write Yes if our analysis is right, or say what the payment was for.`, 0)
   const head = ['Description', 'Amount', 'Analysis', 'Source Bank', 'Client Comments']
   head.forEach((h, i) => {
     text(COLS[2 + i], 5, h, 2)
@@ -115,7 +234,7 @@ function sheetXml(title, subtitle, { payments, receipts }, strings) {
       num(COLS[first + 1], row, r.amount)
       text(COLS[first + 2], row, r.analysis)
       text(COLS[first + 3], row, r.currency)
-      text(COLS[first + 4], row, '')
+      text(COLS[first + 4], row, r.comment || '')
     })
   }
   side(payments, 2)
@@ -150,6 +269,7 @@ function sheetXml(title, subtitle, { payments, receipts }, strings) {
 <cols>${widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>
 <sheetData>${body}</sheetData>
 <mergeCells count="1"><mergeCell ref="C3:M3"/></mergeCells>
+<dataValidations count="2">${pick(`G6:G${last}`, OUT_LIST)}${pick(`M6:M${last}`, IN_LIST)}</dataValidations>
 <pageSetup orientation="landscape"/>
 </worksheet>`
 }
