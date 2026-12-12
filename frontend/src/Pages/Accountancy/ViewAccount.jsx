@@ -110,22 +110,6 @@ function CheckCard({ label, ok, detail }) {
   )
 }
 
-function IssueBanner({ issue }) {
-  const block = issue?.severity === "block"
-  return (
-    <div
-      className={`rounded-lg border px-3 py-2 text-sm ${
-        block
-          ? "border-red-200 bg-red-50 text-red-900 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-100"
-          : "border-amber-200 bg-amber-50 text-amber-950 dark:border-amber-900/40 dark:bg-amber-950/30 dark:text-amber-100"
-      }`}
-    >
-      <strong className="font-semibold">{issue.title}</strong>
-      {issue.detail ? <span className="ml-1 opacity-90">{issue.detail}</span> : null}
-    </div>
-  )
-}
-
 const ViewAccount = ({ isOpen, onClose, company, onProceedToFile }) => {
   const companyId = company?.id || company?.company_id
   const [workspace, setWorkspace] = useState(null)
@@ -204,7 +188,6 @@ const ViewAccount = ({ isOpen, onClose, company, onProceedToFile }) => {
   }, [isOpen, companyId, fetchBooks])
 
   const readiness = workspace?.readiness || {}
-  const issues = Array.isArray(readiness.issues) ? readiness.issues : []
   const statements = Array.isArray(workspace?.statements) ? workspace.statements : []
   const entries = Array.isArray(workspace?.entries) ? workspace.entries : []
   const totals = workspace?.totals || {}
@@ -506,16 +489,6 @@ const ViewAccount = ({ isOpen, onClose, company, onProceedToFile }) => {
                       Save checks
                     </Button>
                   </div>
-
-                  <div className="space-y-2">
-                    {issues.length ? (
-                      issues.map((issue, idx) => <IssueBanner key={`${issue.code}-${idx}`} issue={issue} />)
-                    ) : (
-                      <p className="text-sm text-emerald-700 dark:text-emerald-300 font-medium">
-                        UK filing checks are complete for this period.
-                      </p>
-                    )}
-                  </div>
                 </section>
 
                 {/* Bank statements */}
@@ -759,7 +732,7 @@ const ViewAccount = ({ isOpen, onClose, company, onProceedToFile }) => {
             }}
           >
             <IconFileCheck className="h-4 w-4" />
-            {readiness.can_file ? "File accounts" : "File anyway"}
+            File accounts
           </Button>
         </DialogFooter>
       </DialogContent>
