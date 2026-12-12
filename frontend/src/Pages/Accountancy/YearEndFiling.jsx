@@ -94,7 +94,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
   const companyId = company?.id
   const [pre, setPre] = useState(null)
   const [a, setA] = useState({})
-  const [step, setStep] = useState(0)
+  const [stepAt, setStepAt] = useState(0)
   const [tax, setTax] = useState(null)
   const [taxProblems, setTaxProblems] = useState([])
   const [busy, setBusy] = useState('')
@@ -105,14 +105,24 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
   const [xero, setXero] = useState({ settings: null, figures: null, used: false })
   const timer = useRef(null)
   const [approvedSig, setApprovedSig] = useState('')
+  const [draft, setDraft] = useState(null) // an unfinished filing found on opening: {step, saved_at…}
+  const [confirming, setConfirming] = useState(false)
+  const [restart, setRestart] = useState(0)
+  const [backTo, setBackTo] = useState('') // the step (by name) a saved filing stopped at, until the person moves
+  const saver = useRef(null)
+  const lastSaved = useRef('')
 
   useEffect(() => {
     if (!open || !companyId) return
-    apiRequest(`/admin/accountancy/${companyId}/year-end`, { label: 'Year-end filing' }).then((res) => {
+    Promise.all([
+      apiRequest(`/admin/accountancy/${companyId}/year-end`, { label: 'Year-end filing' }),
+      apiRequest(`/admin/accountancy/${companyId}/year-end-draft`, { silent: true, label: 'Saved answers' }),
+    ]).then(([res, saved]) => {
       if (!res.ok) return
+      const d = saved.ok ? saved.data.data.draft : null
       const p = res.data.data.prefill
-      setPre(p)
-      setA({
+      setPre(d ? { ...p, period_start: d.period_start || p.period_start, period_end: d.period_end || p.period_end } : p)
+      const fresh = {
         utr: p.utr,
         director: p.director,
         activity: p.principal_activity,
@@ -121,7 +131,18 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
         share_capital: '1',
         shares_paid: 'yes',
         first_year: p.last_year ? 'no' : undefined,
-      })
+        // a loss left over on last year's return lowers this year's tax
+        ...(p.losses_forward > 0 ? { losses: 'yes', losses_amount: String(p.losses_forward) } : {}),
+      }
+      setA(d ? { ...fresh, ...d.answers } : fresh)
+      if (d) {
+        setDraft(d)
+        setBackTo(String(d.step || ''))
+        setBankState((x) => ({ ...x, choices: d.choices || {}, rates: d.rates || {} }))
+        setBankInfo(d.bank_info || null)
+        if (d.xero_used) setXero((x) => ({ ...x, used: true }))
+        if (typeof d.also_ct === 'boolean') setAlsoCt(d.also_ct)
+      }
     })
     apiRequest(`/admin/accountancy/${companyId}/bank-rules`, { silent: true, label: 'Bank' }).then((res) => {
       if (res.ok) setBankState((x) => ({ ...x, rules: res.data.data.rules || {} }))
@@ -129,7 +150,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
     apiRequest('/admin/accountancy/xero-settings', { silent: true, label: 'Xero' }).then((res) => {
       if (res.ok) setXero((x) => ({ ...x, settings: res.data.data.settings }))
     })
-  }, [open, companyId])
+  }, [open, companyId, restart])
 
   const set = (k) => (v) => setA((x) => ({ ...x, [k]: v }))
   const setPeriod = (k) => (v) => setPre((p) => ({ ...p, [k]: v }))
@@ -144,6 +165,11 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
     s.push('about', 'report', 'review')
     return s
   }, [dormant, xero.settings?.connected])
+  const step = backTo && steps.includes(backTo) ? steps.indexOf(backTo) : stepAt
+  const setStep = (v) => {
+    setBackTo('')
+    setStepAt(typeof v === 'function' ? v(step) : v)
+  }
   const current = steps[Math.min(step, steps.length - 1)]
   const p = useMemo(() => (pre ? plan(a, pre, tax || 0) : null), [a, pre, tax])
 
@@ -162,14 +188,56 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
     return () => clearTimeout(timer.current)
   }, [taxInput, companyId])
 
+  const utrOk = /^\d{10}$/.test(String(a.utr || '').replace(/\s/g, ''))
+
+  // the answers are kept as they are typed, so the filing can be carried on another day (not the bank lines, which stay
+  // on this computer, and not the authentication code)
+  const draftBody = () => {
+    const answers = Object.fromEntries(Object.entries(a).filter(([k]) => k !== 'auth_code'))
+    return {
+      answers,
+      period_start: pre?.period_start,
+      period_end: pre?.period_end,
+      step: current,
+      choices: bankState.choices || {},
+      rates: bankState.rates || {},
+      bank_info: bankInfo,
+      also_ct: alsoCt,
+      xero_used: xero.used,
+    }
+  }
+  const saveDraft = (text) => {
+    if (text === lastSaved.current) return
+    lastSaved.current = text
+    apiRequest(`/admin/accountancy/${companyId}/year-end-draft`, { method: 'PUT', body: { draft: JSON.parse(text) }, silent: true, label: 'Saved answers' })
+  }
+  const draftText = pre && step > 0 && !result ? JSON.stringify(draftBody()) : ''
+  useEffect(() => {
+    if (!draftText) return undefined
+    clearTimeout(saver.current)
+    saver.current = setTimeout(() => saveDraft(draftText), 1200)
+    return () => clearTimeout(saver.current)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftText])
+  const dropDraft = () => {
+    clearTimeout(saver.current)
+    return apiRequest(`/admin/accountancy/${companyId}/year-end-draft`, { method: 'DELETE', silent: true, label: 'Saved answers' })
+  }
+  const close = () => {
+    clearTimeout(saver.current)
+    if (draftText) saveDraft(draftText)
+    onClose()
+  }
+
   const canGoOn = () => {
-    if (current === 'company') return pre?.period_start && pre?.period_end && (pre.auth_code || a.auth_code) && (dormant || /^\d{10}$/.test(String(a.utr || '').replace(/\s/g, '')))
-    if (current === 'traded') return a.traded && (a.traded === 'yes' || a.ever_traded)
+    if (current === 'company') return pre?.period_start && pre?.period_end && (pre.auth_code || a.auth_code)
+    // a dormant company that never traded often has no UTR: only a tax return needs it
+    if (current === 'traded') return (a.traded === 'yes' && utrOk) || (a.traded === 'no' && a.ever_traded)
     if (current === 'last_year') return pre?.last_year || a.first_year === 'yes' || (a.first_year === 'no' && a.prior_start && a.prior_end)
     if (current === 'equipment') return a.equipment
     if (current === 'tax') return a.losses && a.associated
     if (current === 'report') return approved
-    if (current === 'about') return (dormant || (a.activity || '').trim().length > 2) && (a.director || '').trim().length > 1 && a.approval_date
+    if (current === 'about') return String(a.employees ?? '').trim() !== '' && (dormant || (a.activity || '').trim().length > 2) && (a.director || '').trim().length > 1 && a.approval_date
     return true
   }
 
@@ -188,27 +256,56 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
 
   const file = async () => {
     setBusy('file')
+    setConfirming(false)
     const out = {}
-    const ch = await apiRequest(`/admin/accountancy/${companyId}/ch-filing/submit`, { method: 'POST', body: p.ch, label: 'Companies House', silent: true })
-    out.ch = ch.ok ? ch.data.data.submission : { status: 'ERROR', message: ch.reason, errors: (ch.data?.problems || []).map((t) => ({ text: t })) }
-    if (alsoCt && ch.ok && !['ERROR', 'REJECT'].includes(out.ch?.status)) {
+    const failed = (r) => ({ status: 'ERROR', message: r.reason, errors: (r.data?.problems || []).filter((t) => t !== r.reason).map((t) => ({ text: t })) })
+    if (chSent) {
+      out.ch = { status: 'ACCEPT', message: 'Already sent to Companies House earlier: not sent again.' }
+    } else {
+      const ch = await apiRequest(`/admin/accountancy/${companyId}/ch-filing/submit`, { method: 'POST', body: p.ch, label: 'Companies House', silent: true })
+      out.ch = ch.ok ? ch.data.data.submission : failed(ch)
+    }
+    if (alsoCt && !ctSent && !['ERROR', 'REJECT'].includes(out.ch?.status)) {
       const ct = await apiRequest(`/admin/accountancy/${companyId}/ct600/submit`, { method: 'POST', body: { ...p.ct, utr: String(p.ct.utr).replace(/\s/g, '') }, label: 'HMRC', silent: true })
-      out.ct = ct.ok ? ct.data.data.submission : { status: 'ERROR', message: ct.reason, errors: (ct.data?.problems || []).map((t) => ({ text: t })) }
+      out.ct = ct.ok ? ct.data.data.submission : failed(ct)
     }
     setBusy('')
     setResult(out)
-    if (out.ch?.status === 'ERROR') toastFail(undefined, out.ch.message || 'Not sent')
+    // what went out for real cannot go twice: remember it for "Go back and fix"
+    const gone = (s, live) => live && s && !['ERROR', 'REJECT'].includes(s.status)
+    setPre((x) => ({
+      ...x,
+      sent: {
+        ch: { ...(x.sent?.ch || {}), ...(gone(out.ch, x.ch_live) ? { [x.period_end]: out.ch.status } : {}) },
+        ct: { ...(x.sent?.ct || {}), ...(gone(out.ct, x.ct_live) ? { [x.period_end]: out.ct.status } : {}) },
+      },
+    }))
+    const fault = [out.ch, out.ct].find((s) => s && ['ERROR', 'REJECT'].includes(s.status))
+    if (fault) toastFail(undefined, fault.message || 'Not sent')
+    else if (pre.ch_live && (!alsoCt || pre.ct_live)) dropDraft()
     onFiled?.()
   }
 
-  const ready = pre && (pre.ch_ready && (!alsoCt || pre.ct_ready))
+  // real filings already sent for this year end (they are never sent twice)
+  const chSent = !!(pre?.ch_live && pre.sent?.ch?.[pre.period_end])
+  const ctSent = !!(pre?.ct_live && pre.sent?.ct?.[pre.period_end])
+  const ready = pre && (chSent || pre.ch_ready) && (!alsoCt || ctSent || pre.ct_ready)
+  const allSent = chSent && (!alsoCt || ctSent)
+  // Companies House and HMRC are switched from test to live separately
+  const chReal = pre?.ch_live && !chSent
+  const ctReal = alsoCt && pre?.ct_live && !ctSent
   // the director's OK on the bookkeeping report holds only for the figures they saw: any change asks again
   const sig = p ? JSON.stringify([p.sales, p.otherIncome, p.costTotal, p.depreciation, p.taxForYear, p.netAssets, p.dividends, a.director, pre?.period_end]) : ''
   const approved = !!sig && approvedSig === sig
   const stops = p
     ? [
         ...p.stops,
-        ...(dormant ? [] : taxProblems.filter((t) => !/Accounts:/.test(t) && !/principal activity/i.test(t))),
+        // what stops the tax return only matters when it is sent
+        ...(alsoCt && !dormant ? taxProblems.filter((t) => !/Accounts:/.test(t) && !/principal activity/i.test(t)) : []),
+        ...(alsoCt && dormant && !utrOk ? ['The tax return needs the company’s UTR (10 digits, first step). If HMRC did not ask for a return, untick “Also send the Company Tax Return” below.'] : []),
+        ...(a.approval_date && pre?.period_end && a.approval_date <= pre.period_end ? ['The director can only approve the accounts after the year has ended. Change the approval date (Last details).'] : []),
+        ...(a.approval_date > today() ? ['The approval date is in the future. Change it (Last details).'] : []),
+        ...(p.ch.auth_code ? [] : ['The Companies House authentication code is missing (first step).']),
         ...(!dormant && bankInfo?.unknown > 0
           ? [`${bankInfo.unknown} bank ${bankInfo.unknown === 1 ? 'payment is' : 'payments are'} marked “I don’t know” (£${bankInfo.unknownAmount.toLocaleString('en-GB')}). Ask the accountant what they were, then answer them in the bank statements step.`]
           : []),
@@ -227,6 +324,11 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
       case 'company':
         return (
           <Question title={`Let’s file ${pre.company_name}’s year-end`} hint="We send the yearly accounts to Companies House and the tax return to HMRC. Check the dates below first.">
+            {(chSent || ctSent) && (
+              <Note tone="ok">
+                Already sent for this year end: {[chSent && 'the accounts (Companies House)', ctSent && 'the tax return (HMRC)'].filter(Boolean).join(' and ')}.
+              </Note>
+            )}
             <div className="grid gap-3 sm:grid-cols-2">
               <TextField label="Financial year starts" type="date" value={pre.period_start} onChange={setPeriod('period_start')} />
               <TextField label="Financial year ends" type="date" value={pre.period_end} onChange={setPeriod('period_end')} hint="Companies House shows this as the “accounts made up to” date." />
@@ -235,7 +337,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
                 value={a.utr}
                 onChange={set('utr')}
                 placeholder="10 digits"
-                hint="On letters from HMRC about Corporation Tax, or in the company’s HMRC online account."
+                hint="On letters from HMRC about Corporation Tax, or in the company’s HMRC online account. Leave it empty if the company never did any business."
               />
               {!pre.auth_code && (
                 <TextField label="Companies House authentication code" value={a.auth_code} onChange={set('auth_code')} placeholder="6 characters" hint="The code Companies House posted to the registered office." />
@@ -246,7 +348,19 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
       case 'traded':
         return (
           <Question title="Did the company do any business this year?" hint="For example: it sold something, was paid by a customer, or paid any bill or salary.">
-            <YesNo value={a.traded} onChange={set('traded')} />
+            <YesNo
+              value={a.traded}
+              onChange={(v) => {
+                set('traded')(v)
+                setAlsoCt(v === 'yes') // a dormant company sends a tax return only when HMRC asked for one
+              }}
+            />
+            {a.traded === 'yes' && !utrOk && (
+              <div className="space-y-2 pt-2">
+                <Note>The tax return needs the company’s Corporation Tax UTR.</Note>
+                <TextField label="Corporation Tax UTR" value={a.utr} onChange={set('utr')} placeholder="10 digits" hint="On letters from HMRC about Corporation Tax, or in the company’s HMRC online account." />
+              </div>
+            )}
             {a.traded === 'no' && (
               <div className="space-y-2 pt-2">
                 <p className="text-sm font-medium">Has the company ever done any business since it was set up?</p>
@@ -363,6 +477,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
       case 'year_end':
         return (
           <Question title={`On ${longDate(pre.period_end)}, the last day of the year…`} hint="Use the bank statement for that day.">
+            {bankInfo?.noBalance && !String(a.bank ?? '').trim() && <Note>The statement did not print a balance: type the bank balance on that day yourself.</Note>}
             {bankInfo && (bankInfo.directorOut > 0 || bankInfo.directorIn > 0 || bankInfo.loan !== 0) && (
               <Note>
                 The bank statements show this year
@@ -411,6 +526,14 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
                 value={a.tax_paid}
                 onChange={set('tax_paid')}
               />
+              {n(a.tax_paid) > 0 && (
+                <Amount
+                  label={`How much of it was paid on or before ${longDate(pre.period_end)}?`}
+                  hint="Leave it empty if it was all paid after the year ended (the usual case)."
+                  value={a.tax_paid_in_year}
+                  onChange={set('tax_paid_in_year')}
+                />
+              )}
               <div className="space-y-2">
                 <p className="text-sm font-medium">Did it sell to customers outside the UK?</p>
                 <div className="flex flex-wrap gap-2">
@@ -439,8 +562,8 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
                 <TextField label="Date the director approved them" type="date" value={a.approval_date} onChange={set('approval_date')} />
                 <div className="grid gap-1.5">
                   <Label className="text-sm">People working (average)</Label>
-                  <Input inputMode="numeric" value={a.employees ?? ''} placeholder="1" onChange={(e) => set('employees')(e.target.value)} />
-                  <p className="text-xs text-muted-foreground">Count directors too.</p>
+                  <Input inputMode="numeric" value={a.employees ?? ''} placeholder="e.g. 1" onChange={(e) => set('employees')(e.target.value)} />
+                  <p className="text-xs text-muted-foreground">Count directors too. Type 0 if nobody worked.</p>
                 </div>
               </div>
             </div>
@@ -485,9 +608,10 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
           </Note>
         )
       return (
-        <Question title="Sent" hint="Results also show on the company’s Companies House and CT600 screens, with Check status.">
+        <Question title={[result.ch, result.ct].some((s) => s && ['ERROR', 'REJECT'].includes(s.status)) ? 'Not everything was sent' : 'Sent'} hint="Results also show on the company’s Companies House and CT600 screens, with Check status.">
           {row('Companies House accounts', result.ch)}
           {row('HMRC tax return', result.ct)}
+          {alsoCt && !result.ct && !ctSent && <Note>The tax return was not sent, because the accounts did not go through. Fix the accounts first.</Note>}
         </Question>
       )
     }
@@ -519,6 +643,15 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
         {p.warnings.map((t) => (
           <Note key={t}>{t}</Note>
         ))}
+        {alsoCt && taxProblems.some((t) => /at most 12 months/.test(t)) && (
+          <Note>You can still send the accounts to Companies House from here: untick the tax return below. An accountant then sends HMRC the two tax returns.</Note>
+        )}
+        {bankInfo?.missing?.length > 0 && (
+          <Note>The bank statements do not add up by themselves ({bankInfo.missing.map((m) => m.name).join(', ')}): a page or a month seems to be missing. See the bank statements step.</Note>
+        )}
+        {bankInfo?.unmatched ? (
+          <Note>{money(Math.abs(bankInfo.unmatched))} moved to or from another account of the company that was not uploaded. See the bank statements step.</Note>
+        ) : null}
         {!stops.length && <Note tone="ok">Everything adds up.</Note>}
         {xero.figures && <XeroCheck answers={a} figures={xero.figures} bankInfo={bankInfo} profitBeforeTax={p.profitBeforeTax} />}
         <label className="flex items-start gap-2.5 text-sm">
@@ -544,18 +677,37 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
             </Button>
           )}
           {canSubmit && (
-            <Button className="ml-auto" onClick={file} disabled={!!stops.length || !ready || !approved || busy === 'file' || (!dormant && tax === null)}>
+            <Button
+              className="ml-auto"
+              onClick={() => (chReal || ctReal ? setConfirming(true) : file())}
+              disabled={!!stops.length || !ready || allSent || !approved || confirming || busy === 'file' || (!dormant && tax === null)}
+            >
               {busy === 'file' ? <IconLoader2 className="size-4 animate-spin" /> : <IconSend className="size-4" />}
-              {pre.ch_live ? 'File now' : 'Send test filing'}
+              {allSent ? 'Already sent' : chReal || ctReal ? 'File now' : 'Send test filing'}
             </Button>
           )}
         </div>
+        {confirming && (
+          <div className="space-y-3 rounded-xl border p-4 text-sm">
+            <p className="font-medium">File for real?</p>
+            <ul className="list-disc space-y-1 pl-5">
+              {!chSent && <li>Accounts to Companies House: {pre.ch_live ? 'for real, they go on the public register' : 'test only, nothing is filed'}</li>}
+              {alsoCt && !ctSent && <li>Tax return to HMRC: {pre.ct_live ? 'for real' : 'test only, nothing is filed'}</li>}
+            </ul>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button variant="outline" onClick={() => setConfirming(false)}>
+                Not yet
+              </Button>
+              <Button onClick={file}>Yes, file</Button>
+            </div>
+          </div>
+        )}
       </Question>
     )
   }
 
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+    <Dialog open={open} onOpenChange={(o) => !o && close()}>
       <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Year-end filing</DialogTitle>
@@ -566,6 +718,33 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
         <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
           <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${((Math.min(step, steps.length - 1) + 1) / steps.length) * 100}%` }} />
         </div>
+        {draft && !result && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-muted/30 px-3 py-2 text-sm">
+            <span className="text-muted-foreground">
+              Carrying on from {longDate(draft.saved_at)}
+              {draft.saved_by ? ` (${draft.saved_by})` : ''}. Your answers were kept; add the bank statement files again if you want to change those payments.
+            </span>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="ml-auto"
+              onClick={async () => {
+                lastSaved.current = ''
+                await dropDraft()
+                setDraft(null)
+                setPre(null)
+                setStep(0)
+                setBankState((x) => ({ rules: x.rules }))
+                setBankInfo(null)
+                setAlsoCt(true)
+                setXero((x) => ({ ...x, figures: null, used: false }))
+                setRestart((x) => x + 1)
+              }}
+            >
+              Start again
+            </Button>
+          </div>
+        )}
         <div className="min-h-64 py-2">{body()}</div>
         {current !== 'review' || !result ? (
           <div className="flex justify-between gap-2 border-t pt-4">
@@ -579,8 +758,13 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
             )}
           </div>
         ) : (
-          <div className="flex justify-end border-t pt-4">
-            <Button onClick={onClose}>Done</Button>
+          <div className="flex justify-end gap-2 border-t pt-4">
+            {[result.ch, result.ct].some((s) => s && ['ERROR', 'REJECT'].includes(s.status)) && (
+              <Button variant="outline" onClick={() => setResult(null)}>
+                <IconArrowLeft className="size-4" /> Go back and fix
+              </Button>
+            )}
+            <Button onClick={close}>Done</Button>
           </div>
         )}
       </DialogContent>

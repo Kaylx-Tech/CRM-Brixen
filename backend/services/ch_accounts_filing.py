@@ -26,6 +26,7 @@ import json
 import re
 import secrets
 import time
+import urllib.error
 import urllib.request
 
 from db import execute_db, query_db
@@ -610,6 +611,26 @@ def _post(xml, timeout=60):
         return resp.read().decode('utf-8', errors='replace')
 
 
+def send_problem(exc, who):
+    """What to say when sending failed. Only a connection that was never made means nothing was filed: after a timeout
+    or a broken answer the filing may have arrived, and sending it again could file it twice."""
+    reason = getattr(exc, 'reason', exc)
+    never_sent = (isinstance(exc, urllib.error.URLError) and not isinstance(exc, urllib.error.HTTPError)
+                  and not isinstance(reason, TimeoutError))
+    if never_sent:
+        return f'Could not reach {who}: {reason}. Nothing was filed; try again.'
+    return (f'{who} did not give a proper answer ({exc}). The filing may or may not have arrived: check with {who} '
+            'before you send it again.')
+
+
+def live_filing(table, company_id, period_end):
+    """The real (not test) filing already sent for this period and not refused, if any."""
+    return query_db(f"""SELECT id, status, period_end, created_at FROM {table} WHERE company_id = ? AND period_end = ?
+                        AND gateway_test = 0 AND status NOT IN ('REJECT', 'ERROR')
+                        AND (status != 'SENDING' OR created_at > datetime('now', '-10 minutes')) ORDER BY id DESC LIMIT 1;""",
+                    (company_id, str(period_end or '')[:10]), one=True)
+
+
 def _transaction_id():
     return str(int(time.time() * 1000))
 
@@ -700,6 +721,11 @@ def submit(company_id, data, user=None):
         return None, problems
     d = normalise(data)
     test = not creds['live']
+    sent = None if test else live_filing('ch_accounts_submissions', company_id, d['period_end'])
+    if sent:
+        return None, [f"The accounts to {_long_date(d['period_end'])} were already sent to Companies House "
+                      f"({'accepted' if sent['status'] == 'ACCEPT' else 'waiting for their answer'}). "
+                      'They cannot be sent twice.']
     ixbrl = build_ixbrl(data)
     number = _new_submission_number()
     tid = _transaction_id()
@@ -715,8 +741,8 @@ def submit(company_id, data, user=None):
         execute_db("UPDATE companies SET authentication_code = ? WHERE id = ?;", (d['auth_code'], company_id))
     try:
         reply = parse_reply(_post(xml))
-    except Exception as exc:  # network trouble: nothing reached Companies House
-        _update(sid, 'ERROR', f'Could not reach Companies House: {exc}. Nothing was filed; try again.', [])
+    except Exception as exc:
+        _update(sid, 'ERROR', send_problem(exc, 'Companies House'), [])
         return _one(sid), None
     if reply['errors']:
         fatal = [e for e in reply['errors'] if e['type'].lower() != 'warning']

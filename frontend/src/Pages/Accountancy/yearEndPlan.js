@@ -39,7 +39,9 @@ const addMonths = (dateText, months, days = 0) => {
   const day = d.getUTCDate()
   const target = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + months, 1))
   const last = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate()
-  target.setUTCDate(Math.min(day, last) + days)
+  // a period that ends on the last day of a month has its deadlines on the last day of a month too (30 April → 31 January)
+  const atMonthEnd = day === new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate()
+  target.setUTCDate((atMonthEnd ? last : Math.min(day, last)) + days)
   return iso(target)
 }
 const monthsLate = (due, today) => {
@@ -53,8 +55,8 @@ const monthsLate = (due, today) => {
 export function deadlines(periodEnd, today, firstAccounts = false, incDate = null) {
   if (!periodEnd) return null
   let accounts = addMonths(periodEnd, 9)
-  if (firstAccounts && incDate) {
-    // first accounts: 21 months after incorporation, or 3 months after the year end if that is later
+  if (firstAccounts && incDate && periodEnd >= addMonths(incDate, 12)) {
+    // first accounts for more than 12 months: 21 months after incorporation, or 3 months after the year end if that is later
     const a = addMonths(incDate, 21)
     const b = addMonths(periodEnd, 3)
     accounts = a > b ? a : b
@@ -115,12 +117,17 @@ export function plan(a, pre = {}, tax = 0, today = iso(new Date())) {
   const profitAfterTax = profitBeforeTax - taxForYear
   const taxPaid = dormant ? 0 : n(a.tax_paid)
   const taxStillOwed = Math.max(taxForYear - taxPaid, 0)
+  // the balance sheet is a picture of the last day: only tax paid by then lowers what was owed (most companies pay
+  // after the year end), and tax paid above the year's tax is money HMRC owes back
+  const taxPaidInYear = Math.min(dormant ? 0 : n(a.tax_paid_in_year), taxPaid)
+  const taxOwedAtEnd = Math.max(taxForYear - taxPaidInYear, 0)
+  const taxRefundDue = Math.max(taxPaidInYear - taxForYear, 0)
 
   const shareCapital = n(a.share_capital || 1)
   const unpaidShares = a.shares_paid === 'no' ? shareCapital : 0
   const cash = n(a.bank)
-  const debtors = n(a.customers_owe) + n(a.director_owes)
-  const creditors = n(a.bills_unpaid) + n(a.director_owed) + n(a.old_tax_owed) + taxStillOwed
+  const debtors = n(a.customers_owe) + n(a.director_owes) + taxRefundDue
+  const creditors = n(a.bills_unpaid) + n(a.director_owed) + n(a.old_tax_owed) + taxOwedAtEnd
   const current = {
     called_up_not_paid: unpaidShares,
     fixed_assets: fixedAssets,
@@ -139,7 +146,7 @@ export function plan(a, pre = {}, tax = 0, today = iso(new Date())) {
   const due = deadlines(pre.period_end, today, firstYear, pre.inc_date)
   const stops = []
   const warnings = []
-  const bad = Object.entries({ ...a }).some(([k, v]) => /^(sales|other_income|cost_|equipment_cost|bank|customers_owe|director_owe|bills_unpaid|old_tax_owed|tax_paid|dividends|share_capital|prior_(fixed|current|creditors|sales|costs|tax)|losses_amount|associated_count)$/.test(k) && Number.isNaN(n(v)))
+  const bad = Object.entries({ ...a }).some(([k, v]) => /^(sales|other_income|cost_|equipment_cost|bank|customers_owe|director_owe|bills_unpaid|old_tax_owed|tax_paid|tax_paid_in_year|dividends|share_capital|prior_(fixed|current|creditors|sales|costs|tax)|losses_amount|associated_count)$/.test(k) && Number.isNaN(n(v)))
   if (bad) stops.push('Some amounts are not numbers. Type whole pounds, like 1250.')
   if (n(a.director_owes) > 0) {
     stops.push(
@@ -235,6 +242,8 @@ export function plan(a, pre = {}, tax = 0, today = iso(new Date())) {
     profitBeforeTax,
     taxForYear,
     taxStillOwed,
+    taxOwedAtEnd,
+    taxRefundDue,
     profitAfterTax,
     netAssets,
     gap,

@@ -37,6 +37,10 @@ def handle_accountancy_routes(environ, start_response, path, method, user, body,
     m_rules = re.search(r'/accountancy/(\d+)/bank-rules$', path)
     if m_rules:
         return _bank_rules(start_response, int(m_rules.group(1)), method, user, body)
+    # ── Year-end filing › unfinished answers, to carry on another day ─────────
+    m_draft = re.search(r'/accountancy/(\d+)/year-end-draft$', path)
+    if m_draft:
+        return _year_end_draft(start_response, int(m_draft.group(1)), method, user, body)
     # ── Xero, read only (services/xero_connect.py) ────────────────────────────
     if '/xero' in path:
         return _xero_routes(start_response, path, method, user, body, query)
@@ -583,6 +587,44 @@ def _bank_rules(start_response, company_id, method, user, body):
                 clean[payee] = cat
         chf._set(key, _json.dumps(clean))
         return success_response(start_response, data={'rules': clean})
+    return error_response(start_response, "Method not allowed", status_code=405)
+
+
+def _year_end_draft(start_response, company_id, method, user, body):
+    """GET/PUT/DELETE /api/admin/accountancy/<company>/year-end-draft: the answers of a guided year-end filing that is
+    not finished, so it can be carried on later. Never the authentication code or the bank statement lines."""
+    import datetime as _dt
+    import json as _json
+    from services import ch_accounts_filing as chf
+    if user.get('role') not in ('SUPER_ADMIN', 'ADMIN', 'MANAGER', 'STAFF'):
+        return error_response(start_response, "Staff only", status_code=403)
+    if not query_db("SELECT 1 FROM companies WHERE id = ?;", (company_id,), one=True):
+        return error_response(start_response, "Company not found", status_code=404)
+    key = f'year_end_draft_{company_id}'
+    if method == 'GET':
+        try:
+            draft = _json.loads(chf._setting(key) or 'null')
+        except ValueError:
+            draft = None
+        return success_response(start_response, data={'draft': draft if isinstance(draft, dict) else None})
+    if method == 'DELETE':
+        execute_db("DELETE FROM settings WHERE key = ?;", (key,))
+        return success_response(start_response, data={'draft': None})
+    if method == 'PUT':
+        got = (body or {}).get('draft') if isinstance(body, dict) else None
+        if not isinstance(got, dict):
+            return error_response(start_response, "draft must be an object", status_code=400)
+        keep = {k: got[k] for k in ('answers', 'period_start', 'period_end', 'step', 'choices', 'rates', 'bank_info',
+                                    'also_ct', 'xero_used') if k in got}
+        if isinstance(keep.get('answers'), dict):
+            keep['answers'] = {k: v for k, v in keep['answers'].items() if k != 'auth_code'}
+        keep['saved_at'] = _dt.datetime.utcnow().strftime('%Y-%m-%d')
+        keep['saved_by'] = user.get('name') or user.get('full_name') or ''
+        text = _json.dumps(keep)
+        if len(text) > 400_000:
+            return error_response(start_response, "Too much to save", status_code=400)
+        chf._set(key, text)
+        return success_response(start_response, data={'draft': keep})
     return error_response(start_response, "Method not allowed", status_code=405)
 
 

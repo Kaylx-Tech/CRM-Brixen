@@ -276,7 +276,8 @@ def compute(data):
             else:
                 profit = int((Decimal(r['chargeable']) * days / total_days).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
             profit_left -= profit
-            share = Decimal(days) / Decimal(365) / Decimal(associates + 1)
+            # the limits are for 12 months: a full year with a 29 February is 366 days and still gets them once
+            share = Decimal(days) / Decimal(max(total_days, 365) if total_days <= 366 else 365) / Decimal(associates + 1)
             lower, upper = LOWER_LIMIT * share, UPPER_LIMIT * share
             small = profit <= lower
             rate = SMALL_RATE if small else MAIN_RATE
@@ -902,6 +903,11 @@ def submit(company_id, data, user=None):
     d = normalise(data)
     r = compute(d)
     test = not creds['live']
+    sent = None if test else chf.live_filing('hmrc_ct_submissions', company_id, d['period_end'])
+    if sent:
+        return None, [f"The tax return to {chf._long_date(d['period_end'])} was already sent to HMRC "
+                      f"({'accepted' if sent['status'] == 'ACCEPT' else 'waiting for their answer'}). "
+                      'It cannot be sent twice.']
     tid = _transaction_id()
     xml, mark = submission_xml(data, creds, tid, test)
     sid = execute_db("""
@@ -914,8 +920,8 @@ def submit(company_id, data, user=None):
         execute_db("UPDATE companies SET utr_number = ? WHERE id = ?;", (d['utr'], company_id))
     try:
         reply = parse_reply(_post(TEST_URL if test else LIVE_URL, xml))
-    except Exception as exc:  # network trouble: nothing reached HMRC
-        _update(sid, 'ERROR', f'Could not reach HMRC: {exc}. Nothing was filed; try again.')
+    except Exception as exc:
+        _update(sid, 'ERROR', chf.send_problem(exc, 'HMRC'))
         return _one(sid), None
     _apply_reply(sid, reply, test, user)
     if user:
@@ -1028,10 +1034,14 @@ def year_end_prefill(company_id):
         return str(v or '')[:10] or None
 
     start, end = iso(company.get('accounts_period_start')), iso(company.get('accounts_made_up_to'))
+    ch_settings, ct_settings = chf.settings(), settings()
+    # once filing is live, earlier test filings (often with made-up figures) are not last year's accounts
+    ch_only = 'AND gateway_test = 0 ' if ch_settings.get('live') else ''
+    ct_only = 'AND gateway_test = 0 ' if ct_settings.get('live') else ''
     last_ch = query_db("SELECT data_json, period_start, period_end FROM ch_accounts_submissions WHERE company_id = ? "
-                       "AND status IN ('ACCEPT', 'PENDING') ORDER BY id DESC LIMIT 1;", (company_id,), one=True)
+                       f"{ch_only}AND status IN ('ACCEPT', 'PENDING') ORDER BY id DESC LIMIT 1;", (company_id,), one=True)
     last_ct = query_db("SELECT data_json, period_end FROM hmrc_ct_submissions WHERE company_id = ? "
-                       "AND status IN ('ACCEPT', 'PENDING') ORDER BY id DESC LIMIT 1;", (company_id,), one=True)
+                       f"{ct_only}AND status IN ('ACCEPT', 'PENDING') ORDER BY id DESC LIMIT 1;", (company_id,), one=True)
     saved_ch = json.loads(last_ch['data_json'] or '{}') if last_ch else {}
     saved_ct = json.loads(last_ct['data_json'] or '{}') if last_ct else {}
     if not (start and end) and last_ch and _d(last_ch['period_end']):
@@ -1046,7 +1056,16 @@ def year_end_prefill(company_id):
         last_year = {'period_start': str(last_ch['period_start'] or '')[:10], 'period_end': str(last_ch['period_end'])[:10],
                      'balance_sheet': saved_ch.get('current') or {}, 'pl': pl, 'employees': saved_ch.get('employees'),
                      'kind': saved_ch.get('kind')}
-    ch_settings = chf.settings()
+    # trading losses left over on last year's return, to set against this year's profit
+    losses = 0
+    if last_ct and last_year and str(last_ct['period_end'] or '')[:10] == last_year['period_end']:
+        losses = int(compute(saved_ct)['losses_carried_forward'])
+
+    def sent(table):
+        return {str(r['period_end'])[:10]: r['status'] for r in query_db(
+            f"SELECT period_end, status FROM {table} WHERE company_id = ? AND gateway_test = 0 "
+            "AND status NOT IN ('REJECT', 'ERROR', 'SENDING') ORDER BY id;", (company_id,)) or []}
+
     return {
         'company_name': company.get('name') or '',
         'company_number': company.get('company_number') or '',
@@ -1060,8 +1079,11 @@ def year_end_prefill(company_id):
         'last_year': last_year,
         'principal_activity': saved_ct.get('principal_activity') or '',
         'ch_ready': bool(ch_settings.get('ready')),
-        'ct_ready': settings()['ready'],
+        'ct_ready': ct_settings['ready'],
+        'losses_forward': losses,
+        # real filings already sent, {period end: status}: they cannot be sent twice
+        'sent': {'ch': sent('ch_accounts_submissions'), 'ct': sent('hmrc_ct_submissions')},
         'ch_live': bool(ch_settings.get('live')),
-        'ct_live': settings()['live'],
+        'ct_live': ct_settings['live'],
     }
 

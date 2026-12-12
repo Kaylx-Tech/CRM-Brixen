@@ -153,6 +153,7 @@ export function linesFromRows(rows, fileName, fallbackCurrency = 'GBP') {
     const payer = clean(r[c.payer])
     const who = (amount > 0 ? payer || payee : payee || payer) || clean(r[c.merchant]) || description
     out.push({
+      auto: !clean(r[c.id]),
       id: clean(r[c.id]) || `${date}|${amount}|${description}|${clean(r[c.balance])}`,
       date,
       time: timeOf(r[c.date]),
@@ -185,7 +186,7 @@ export async function readStatement(file) {
   for (const name of wb.SheetNames) {
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: '' })
     const got = linesFromRows(rows, file.name)
-    all.push(...got.lines)
+    all.push(...got.lines.map((l) => ({ ...l, sheet: wb.SheetNames.length > 1 ? name : '' })))
     if (!got.lines.length) error = got.error
   }
   return { lines: all, error: all.length ? null : error }
@@ -240,39 +241,161 @@ export function guess(key, lines) {
   return { category: 'decide', sure: false }
 }
 
-/** Lines of all files, without repeats, inside the financial year; groups; accounts with balances. */
-export function analyse(files, periodStart, periodEnd, rules = {}) {
-  const seen = new Set()
-  const all = []
-  // the same Wise account as CSV and as PDF: the CSV line counts
-  const inSheets = new Set(files.flatMap((f) => f.lines.filter((l) => !l.pdf).map((l) => `${l.currency}|${l.id}`)))
-  for (const f of files) {
-    for (const l of f.lines) {
-      // a refunded transfer can share its id with the original: the amount tells them apart
-      if (l.pdf && inSheets.has(`${l.currency}|${l.id}`)) continue
-      const k = `${l.currency}|${l.id}|${l.amount}|${l.time}`
-      if (seen.has(k)) continue
-      seen.add(k)
-      all.push(l)
+const sameMoney = (x, y) => x !== null && y !== null && Math.abs(x - y) < 0.005
+
+/** The lines of one file in the order they happened. Banks list newest first or oldest first: the running balance
+ *  says which, else the dates do. Adds seq (0, 1, 2… oldest first). */
+function inTimeOrder(lines) {
+  const rows = [...lines].sort((x, y) => x.order - y.order)
+  let up = 0
+  let down = 0
+  for (let i = 1; i < rows.length; i++) {
+    const [p, q] = [rows[i - 1], rows[i]]
+    if (p.balance === null || q.balance === null) continue
+    if (sameMoney(p.balance + q.amount, q.balance)) up++
+    if (sameMoney(q.balance + p.amount, p.balance)) down++
+  }
+  const oldestFirst = up !== down ? up > down : rows.length > 1 && rows[0].date < rows[rows.length - 1].date
+  if (!oldestFirst) rows.reverse()
+  return rows
+    .map((l, i) => ({ ...l, seq: i }))
+    .sort((x, y) => x.date.localeCompare(y.date) || (x.time && y.time ? x.time.localeCompare(y.time) : 0) || x.seq - y.seq)
+}
+
+/** The balance before the first line and after the last one (null when the statement prints no balance). */
+function ends(lines) {
+  let first = null
+  let before = 0
+  for (const l of lines) {
+    before += l.amount
+    if (l.balance !== null) {
+      first = l.balance - before
+      break
     }
   }
-  const byCurrency = {}
-  for (const l of all) (byCurrency[l.currency] ||= []).push(l)
-  const accounts = Object.entries(byCurrency).map(([currency, ls]) => {
-    // in time order (statements are often newest first: same-day lines keep the running balance order)
-    const sorted = [...ls].sort((x, y) => (x.date === y.date ? (x.time && y.time ? x.time.localeCompare(y.time) : y.order - x.order) : x.date.localeCompare(y.date)))
-    const withBal = sorted.filter((l) => l.balance !== null)
-    const before = withBal.filter((l) => l.date < periodStart)
-    const upTo = withBal.filter((l) => l.date <= periodEnd)
-    const firstIn = withBal.find((l) => l.date >= periodStart)
-    const opening = before.length ? before[before.length - 1].balance : firstIn ? firstIn.balance - firstIn.amount : null
-    const closing = upTo.length ? upTo[upTo.length - 1].balance : opening
-    const inYear = sorted.filter((l) => l.date >= periodStart && l.date <= periodEnd)
-    // a quiet month at either end is normal; a longer gap usually means a statement is missing
-    const shift = (d, days) => new Date(Date.parse(`${d}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10)
-    const covers = sorted.length ? sorted[0].date <= shift(periodStart, 31) : false
-    const coversEnd = sorted.length ? sorted[sorted.length - 1].date >= shift(periodEnd, -31) : false
-    return { currency, opening, closing, count: inYear.length, first: sorted[0]?.date, last: sorted[sorted.length - 1]?.date, coversStart: covers, coversEnd, hasBalance: withBal.length > 0 }
+  let last = null
+  let after = 0
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i].balance !== null) {
+      last = lines[i].balance + after
+      break
+    }
+    after += lines[i].amount
+  }
+  return { first, last }
+}
+
+/**
+ * Which bank account each statement belongs to, and the account's lines without repeats. A company can have two
+ * accounts in the same currency (HSBC and Wise, or a savings account): they must not be read as one. Statements are
+ * one account when they share lines, when one starts with the balance the other ended with, or when they follow each
+ * other in time and there is only one account they can continue.
+ */
+export function splitAccounts(files) {
+  const parts = []
+  for (const f of files) {
+    const by = {}
+    for (const l of f.lines) (by[`${l.currency}|${l.sheet || ''}`] ||= []).push(l)
+    for (const ls of Object.values(by)) {
+      const lines = inTimeOrder(ls)
+      parts.push({ name: f.name || ls[0].file, currency: ls[0].currency, lines, start: lines[0].date, end: lines[lines.length - 1].date, ...ends(lines) })
+    }
+  }
+  parts.sort((x, y) => x.start.localeCompare(y.start) || y.end.localeCompare(x.end))
+  const mark = (l) => `${l.date}|${l.amount}|${l.balance ?? l.description}`
+  const sharesLines = (acc, part) => {
+    const ids = new Set(acc.lines.filter((l) => !l.auto).map((l) => l.id))
+    if (part.lines.some((l) => !l.auto && ids.has(l.id))) return true
+    const from = part.start > acc.start ? part.start : acc.start
+    const to = part.end < acc.end ? part.end : acc.end
+    const mine = new Set(acc.lines.filter((l) => l.date >= from && l.date <= to).map(mark))
+    const theirs = part.lines.filter((l) => l.date >= from && l.date <= to)
+    return theirs.length > 0 && mine.size > 0 && theirs.filter((l) => mine.has(mark(l))).length * 2 >= Math.min(theirs.length, mine.size)
+  }
+  const join = (acc, part) => {
+    acc.parts.push(...part.parts)
+    acc.names = [...new Set([...acc.names, ...part.names])]
+    acc.lines = mergeParts(acc.parts)
+    acc.start = acc.lines[0].date
+    acc.end = acc.lines[acc.lines.length - 1].date
+    Object.assign(acc, ends(acc.lines))
+  }
+  const accounts = []
+  for (const p of parts) {
+    const part = { ...p, parts: [p], names: [p.name] }
+    const same = accounts.filter((a) => a.currency === part.currency)
+    const acc = same.find((a) => sharesLines(a, part)) || same.find((a) => a.end <= part.start && sameMoney(a.last, part.first))
+    if (acc) join(acc, part)
+    else accounts.push(part)
+  }
+  // what is left of one currency and never runs at the same time is one account with a statement missing in between
+  for (const currency of new Set(accounts.map((a) => a.currency))) {
+    const same = accounts.filter((a) => a.currency === currency).sort((x, y) => x.start.localeCompare(y.start))
+    if (same.length < 2 || same.some((a, i) => i > 0 && same[i - 1].end >= a.start)) continue
+    for (const a of same.slice(1)) {
+      join(same[0], a)
+      accounts.splice(accounts.indexOf(a), 1)
+    }
+  }
+  return accounts
+}
+
+/** One account's statements put together: a line found in two of them counts once. */
+function mergeParts(parts) {
+  // the same account as CSV and as PDF: the CSV line counts
+  const inSheets = new Set(parts.flatMap((p) => p.lines.filter((l) => !l.pdf && !l.auto).map((l) => l.id)))
+  const seen = new Set()
+  const out = []
+  parts.forEach((p, at) => {
+    const times = {}
+    const mine = []
+    for (const l of p.lines) {
+      if (l.pdf && inSheets.has(l.id)) continue
+      // two equal payments on one day are two payments: count them inside each statement
+      const nth = (k) => `${k}#${(times[k] = (times[k] || 0) + 1)}`
+      // a refunded transfer can share its id with the original: the amount tells them apart
+      const keys = [l.auto ? nth(l.id) : `${l.id}|${l.amount}|${l.time}`]
+      if (l.balance !== null) keys.push(nth(`${l.date}|${l.amount}|${l.balance}`))
+      if (keys.some((k) => seen.has(k))) continue
+      mine.push(...keys)
+      // an id twice in the same statement is the same line
+      if (!l.auto) seen.add(keys[0])
+      out.push({ ...l, seq: at * 100000 + l.seq })
+    }
+    mine.forEach((k) => seen.add(k))
+  })
+  return out.sort((x, y) => x.date.localeCompare(y.date) || (x.time && y.time ? x.time.localeCompare(y.time) : 0) || x.seq - y.seq)
+}
+
+/** Lines of all files, without repeats, inside the financial year; groups; accounts with balances. */
+export function analyse(files, periodStart, periodEnd, rules = {}) {
+  const split = splitAccounts(files.filter((f) => f.lines?.length)).map((x) => (x.parts.length === 1 ? { ...x, lines: mergeParts(x.parts) } : x))
+  const all = split.flatMap((x) => x.lines)
+  // a quiet month at either end is normal; a longer gap usually means a statement is missing
+  const shift = (d, days) => new Date(Date.parse(`${d}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10)
+  const accounts = split.map(({ currency, lines, names }) => {
+    const before = lines.filter((l) => l.date < periodStart)
+    const within = lines.filter((l) => l.date >= periodStart && l.date <= periodEnd)
+    const opening = before.length && ends(before).last !== null ? ends(before).last : ends(lines.filter((l) => l.date >= periodStart)).first
+    const upTo = ends(lines.filter((l) => l.date <= periodEnd)).last
+    const closing = upTo !== null ? upTo : opening
+    const hasBalance = lines.some((l) => l.balance !== null)
+    const moved = within.reduce((s, l) => s + l.amount, 0)
+    return {
+      key: `${currency}|${names.join('|')}`,
+      currency,
+      names,
+      opening,
+      closing,
+      count: within.length,
+      first: lines[0]?.date,
+      last: lines[lines.length - 1]?.date,
+      coversStart: lines.length ? lines[0].date <= shift(periodStart, 31) : false,
+      coversEnd: lines.length ? lines[lines.length - 1].date >= shift(periodEnd, -31) : false,
+      hasBalance,
+      // the balance moved by more or less than the lines say: a page or a month is missing (or counted twice)
+      missing: hasBalance ? Math.round((closing - opening - moved) * 100) / 100 : 0,
+    }
   })
   const inYear = all.filter((l) => l.date >= periodStart && l.date <= periodEnd)
   const groups = {}
@@ -284,7 +407,10 @@ export function analyse(files, periodStart, periodEnd, rules = {}) {
     const total = g.lines.reduce((s, l) => s + l.amount, 0)
     const inn = g.lines.filter((l) => l.amount > 0).reduce((s, l) => s + l.amount, 0)
     // what was chosen for this payee last time (saved per company) wins over the guess
-    const known = rules[g.name]
+    let known = rules[g.name]
+    // the director can take money one year and put money in the next
+    if (known === 'director_out' && total > 0) known = 'director_in'
+    else if (known === 'director_in' && total < 0) known = 'director_out'
     const pick = known && CATEGORIES.some((c) => c.key === known) ? { category: known, sure: true, remembered: true } : guess(g.name, g.lines)
     return { ...g, total, moneyIn: inn, moneyOut: total - inn, ...pick }
   })
@@ -294,34 +420,42 @@ export function analyse(files, periodStart, periodEnd, rules = {}) {
 
 /**
  * The guide's answers from the chosen categories. rates: {USD: {avg, start, end}} as "1 GBP = x"; GBP needs none.
- * Costs are positive; a refund in a cost group lowers that cost. The exchange difference is what is left of the change
- * in the bank balances (in pounds) after every line is counted, shown as other income (gain) or a cost (loss).
+ * Costs are positive; a refund in a cost group lowers that cost. The exchange difference (what foreign balances gained
+ * or lost in pounds, and what conversions between the company's own accounts gained or lost) is shown as other income
+ * (gain) or a cost (loss). Money that went to another own account whose statement is not here, and balances that moved
+ * by more than their lines, are not income or cost: they are reported, so the missing statement can be added.
  */
 export function totalsFrom(groups, choices, accounts, rates) {
   const r = (cur, k) => (cur === 'GBP' ? 1 : Number(rates?.[cur]?.[k]) || 0)
   const gbp = (amount, cur, k = 'avg') => (r(cur, k) ? amount / r(cur, k) : NaN)
   const sum = {}
-  let counted = 0
+  let transferGross = 0
   for (const g of groups) {
     const cat = choices[g.key] || g.category
     const v = gbp(g.total, g.currency)
     sum[cat] = (sum[cat] || 0) + v
-    // money moved between the company's own accounts is not income or cost: what it gains or loses in the exchange
-    // is part of the exchange difference
-    if (cat !== 'transfer') counted += v
+    if (cat === 'transfer') transferGross += g.lines.reduce((s, l) => s + Math.abs(gbp(l.amount, g.currency)), 0)
   }
-  let change = 0
-  for (const a of accounts) change += gbp(a.closing || 0, a.currency, 'end') - gbp(a.opening || 0, a.currency, 'start')
-  const fx = change - counted
+  let fx = 0
+  for (const a of accounts) {
+    if (!a.hasBalance || a.currency === 'GBP') continue
+    fx += gbp(a.closing, a.currency, 'end') - gbp(a.opening, a.currency, 'start') - gbp(a.closing - a.opening, a.currency)
+  }
+  const transfers = sum.transfer || 0
+  // conversions come back a few percent up or down (rates, fees); anything more went to an account we do not have
+  const matched = Math.abs(transfers) <= (accounts.some((a) => a.currency !== 'GBP') ? Math.max(2, transferGross * 0.05) : 0.5)
+  if (matched) fx += transfers
   const out = { sales: Math.round(sum.sales || 0), other_income: Math.round((sum.other_income || 0) + (fx > 0 ? fx : 0)) }
   for (const g of COST_GROUPS) out[`cost_${g.key}`] = Math.round(-(sum[`cost_${g.key}`] || 0) + (g.key === 'other' && fx < 0 ? -fx : 0))
+  const noBalance = accounts.some((a) => !a.hasBalance)
   const bank = accounts.reduce((s, a) => s + gbp(a.closing || 0, a.currency, 'end'), 0)
   return {
     answers: {
       ...Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v ? String(v) : ''])),
       equipment: (sum.equipment || 0) < 0 ? 'yes' : 'no',
       equipment_cost: (sum.equipment || 0) < 0 ? String(Math.round(-sum.equipment)) : '',
-      bank: String(Math.round(bank)),
+      // without a balance on every statement the year-end balance has to be typed
+      bank: noBalance ? '' : String(Math.round(bank)),
       dividends: (sum.dividends || 0) < 0 ? String(Math.round(-sum.dividends)) : '',
     },
     info: {
@@ -330,10 +464,13 @@ export function totalsFrom(groups, choices, accounts, rates) {
       hmrc: Math.round(-(sum.hmrc || 0)),
       loan: Math.round(sum.loan || 0),
       fx: Math.round(fx),
+      unmatched: matched ? 0 : Math.round(transfers),
+      missing: accounts.filter((a) => Math.abs(a.missing) >= 1).map((a) => ({ currency: a.currency, name: a.names[0], amount: a.missing })),
+      noBalance,
       undecided: groups.filter((g) => (choices[g.key] || g.category) === 'decide').length,
       unknown: groups.filter((g) => (choices[g.key] || g.category) === 'unknown').length,
       unknownAmount: Math.round(Math.abs(sum.unknown || 0)),
-      bad: Number.isNaN(bank) || Number.isNaN(counted),
+      bad: Number.isNaN(bank) || Number.isNaN(fx) || Object.values(sum).some(Number.isNaN),
     },
   }
 }

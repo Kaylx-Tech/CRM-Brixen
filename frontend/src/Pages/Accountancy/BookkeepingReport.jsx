@@ -29,12 +29,13 @@ function sections(p, bankInfo, dormant) {
         ['Profit after tax', p.profitAfterTax, 'total'],
         ...(p.dividends ? [['Dividends paid to shareholders', -p.dividends]] : []),
       ]
-  const taxOwed = p.oldTaxOwed + p.taxStillOwed
+  const taxOwed = p.oldTaxOwed + p.taxOwedAtEnd
   const bs = [
     ...(p.fixedAssets ? [['Equipment (after wear and tear)', p.fixedAssets]] : []),
     ['Money in the bank', p.cash],
     ...(p.customersOwe ? [['Owed to the company by customers and others', p.customersOwe]] : []),
     ...(p.directorOwes ? [['Owed to the company by the director', p.directorOwes]] : []),
+    ...(p.taxRefundDue ? [['Corporation Tax to get back from HMRC', p.taxRefundDue]] : []),
     ...(p.unpaidShares ? [['Shares not yet paid for', p.unpaidShares]] : []),
     ...(p.billsUnpaid ? [['Bills and loans the company still owes', -p.billsUnpaid]] : []),
     ...(p.directorOwed ? [['Owed by the company to the director', -p.directorOwed]] : []),

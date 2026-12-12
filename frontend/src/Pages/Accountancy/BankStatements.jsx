@@ -23,7 +23,8 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
   const input = useRef(null)
 
   const result = useMemo(() => (files.length ? analyse(files, periodStart, periodEnd, rules) : null), [files, periodStart, periodEnd, rules])
-  const foreign = result ? result.accounts.filter((a) => a.currency !== 'GBP') : []
+  // one set of rates per currency, however many accounts are in it
+  const foreign = result ? result.accounts.filter((a, i, l) => a.currency !== 'GBP' && l.findIndex((x) => x.currency === a.currency) === i) : []
   const ratesOk = foreign.every((a) => ['avg', 'start', 'end'].every((k) => Number(rates[a.currency]?.[k]) > 0))
   const totals = result && ratesOk ? totalsFrom(result.groups, choices, result.accounts, rates) : null
 
@@ -125,8 +126,14 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
         <>
           <div className="rounded-xl border">
             {result.accounts.map((acc) => (
-              <div key={acc.currency} className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b p-3 text-sm last:border-b-0">
+              <div key={acc.key} className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b p-3 text-sm last:border-b-0">
                 <span className="font-medium">{acc.currency} account</span>
+                {result.accounts.filter((x) => x.currency === acc.currency).length > 1 && (
+                  <span className="max-w-56 truncate text-muted-foreground" title={acc.names.join(', ')}>
+                    {acc.names[0]}
+                    {acc.names.length > 1 ? ` and ${acc.names.length - 1} more` : ''}
+                  </span>
+                )}
                 <span className="text-muted-foreground">{acc.count} lines in the year</span>
                 {acc.hasBalance && (
                   <span className="text-muted-foreground">
@@ -136,6 +143,12 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
                 {(!acc.coversStart || !acc.coversEnd) && (
                   <span className="flex items-center gap-1 text-amber-700 dark:text-amber-300">
                     <IconAlertTriangle className="size-4" /> Lines from {longDate(acc.first)} to {longDate(acc.last)} only: if the statement does not cover the whole year, add the missing one
+                  </span>
+                )}
+                {Math.abs(acc.missing) >= 1 && (
+                  <span className="flex w-full items-start gap-1 text-amber-700 dark:text-amber-300">
+                    <IconAlertTriangle className="mt-0.5 size-4 shrink-0" /> The balance and the payments differ by {fmt(acc.missing, acc.currency)}: a page or a month is missing, or something is
+                    in two files. Add the missing statement or remove the extra one.
                   </span>
                 )}
                 {!acc.hasBalance && <span className="text-amber-700 dark:text-amber-300">No balance column: type the year-end balance on a later step</span>}
@@ -263,6 +276,16 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
               {totals.info.hmrc !== 0 && <span>Paid to HMRC £{totals.info.hmrc.toLocaleString('en-GB')}</span>}
               {totals.info.fx !== 0 && <span>Exchange rate difference £{totals.info.fx.toLocaleString('en-GB')}</span>}
             </div>
+          )}
+
+          {totals && totals.info.unmatched !== 0 && (
+            <p className="flex items-start gap-1.5 text-sm text-amber-700 dark:text-amber-300">
+              <IconAlertTriangle className="mt-0.5 size-4 shrink-0" />
+              <span>
+                £{Math.abs(totals.info.unmatched).toLocaleString('en-GB')} {totals.info.unmatched < 0 ? 'went to' : 'came from'} another account of the company (a savings account or another bank) that
+                is not here. Upload that account’s statement too. If it is not the company’s own account, change what the payment is in the list above.
+              </span>
+            </p>
           )}
 
           <div className="flex flex-wrap items-center justify-end gap-3">
