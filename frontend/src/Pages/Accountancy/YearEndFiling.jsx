@@ -11,6 +11,7 @@ import { COST_GROUPS, n, plan } from './yearEndPlan'
 import BankStatements from './BankStatements'
 import { XeroCheck, XeroStep } from './XeroPanel'
 import BookkeepingReport from './BookkeepingReport'
+import ManualFiling from './ManualFiling'
 
 /**
  * Accountancy › Year-end filing, guided: one simple question at a time, in plain words, for someone who knows nothing
@@ -108,6 +109,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
   const [approvedSig, setApprovedSig] = useState('')
   const [draft, setDraft] = useState(null) // an unfinished filing found on opening: {step, saved_at…}
   const [confirming, setConfirming] = useState(false)
+  const [byHand, setByHand] = useState(false) // "I will file it myself" is open
   const [restart, setRestart] = useState(0)
   const [backTo, setBackTo] = useState('') // the step (by name) a saved filing stopped at, until the person moves
   const saver = useRef(null)
@@ -311,7 +313,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
   }
 
   // real filings already sent for this year end (they are never sent twice)
-  const chSent = !!(pre?.ch_live && pre.sent?.ch?.[pre.period_end])
+  const chSent = !!pre?.sent?.ch?.[pre.period_end] // sent for real, or filed by hand
   const ctSent = !!(pre?.ct_live && pre.sent?.ct?.[pre.period_end]) && returns.every((r) => pre.sent.ct[r.period_end])
   const ready = pre && (chSent || pre.ch_ready) && (!alsoCt || ctSent || pre.ct_ready)
   const allSent = chSent && (!alsoCt || ctSent)
@@ -335,6 +337,14 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
           : []),
       ]
     : []
+
+  const filedByHand = (sub) => {
+    setByHand(false)
+    setPre((x) => ({ ...x, sent: { ...x.sent, ch: { ...(x.sent?.ch || {}), [x.period_end]: sub.status } } }))
+    setResult({ ch: { ...sub, message: 'Recorded as filed by hand on the Companies House website.' }, ct: [], byHand: true })
+    if (!alsoCt) dropDraft() // else the tax return is still to do: the answers stay
+    onFiled?.()
+  }
 
   const body = () => {
     if (!pre || !p) {
@@ -653,13 +663,19 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
           </Note>
         )
       return (
-        <Question title={[result.ch, ...result.ct].some((s) => s && ['ERROR', 'REJECT'].includes(s.status)) ? 'Not everything was sent' : 'Sent'} hint="Results also show on the company’s Companies House and CT600 screens, with Check status.">
+        <Question title={[result.ch, ...result.ct].some((s) => s && ['ERROR', 'REJECT'].includes(s.status)) ? 'Not everything was sent' : result.byHand ? 'Accounts filed' : 'Sent'} hint="Results also show on the company’s Companies House and CT600 screens, with Check status.">
           {row('Companies House accounts', result.ch)}
           {result.ct.map((r) => (
             <div key={r.to}>{row(result.ct.length > 1 || returns.length > 1 ? `HMRC tax return, ${longDate(r.from)} to ${longDate(r.to)}` : 'HMRC tax return', r)}</div>
           ))}
           {returns.length > 1 && result.ct.length === 1 && ['ERROR', 'REJECT'].includes(result.ct[0].status) && result.ct[0].to !== returns[1].period_end && <Note>The second tax return was not sent: fix the first one and send again.</Note>}
-          {alsoCt && !result.ct.length && !ctSent && <Note>The tax return was not sent, because the accounts did not go through. Fix the accounts first.</Note>}
+          {result.byHand && alsoCt && !ctSent && (
+            <Note>
+              The Company Tax Return is still to do: HMRC takes it only from software.{' '}
+              {pre.ct_ready ? 'Press “Send the tax return” to send it from here.' : 'Set up “HMRC account” on the Accountancy page to send it from here, or use other HMRC-recognised software. Your answers are kept.'}
+            </Note>
+          )}
+          {!result.byHand && alsoCt && !result.ct.length && !ctSent && <Note>The tax return was not sent, because the accounts did not go through. Fix the accounts first.</Note>}
         </Question>
       )
     }
@@ -723,8 +739,8 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
         </label>
         {!ready && (
           <Note>
-            The firm’s {pre.ch_ready ? 'HMRC' : 'Companies House'} filing account is not set up yet. An admin adds it with “Filing account” / “HMRC account” on the
-            Accountancy page.
+            The firm’s {pre.ch_ready ? 'HMRC' : 'Companies House'} filing account is not set up yet, so this cannot be sent from here. An admin adds it with “Filing account” / “HMRC account” on the Accountancy page.
+            {!chSent && ' Until then, press “I will file it myself” to file the accounts on the Companies House website.'}
           </Note>
         )}
         <div className="flex flex-wrap gap-2 pt-1">
@@ -737,9 +753,22 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
                 {busy === `preview-tax-${i}` ? <IconLoader2 className="size-4 animate-spin" /> : <IconEye className="size-4" />} See the tax calculation{returns.length > 1 ? ` ${i + 1}` : ''}
               </Button>
             ))}
-          {canSubmit && (
+          {canSubmit && !chSent && !byHand && (
             <Button
+              variant={ready ? 'outline' : 'default'}
               className="ml-auto"
+              onClick={() => {
+                setConfirming(false)
+                setByHand(true)
+              }}
+              disabled={!!stops.length || !approved || busy === 'file' || (!dormant && tax === null)}
+            >
+              I will file it myself
+            </Button>
+          )}
+          {canSubmit && !byHand && (
+            <Button
+              className={chSent ? 'ml-auto' : ''}
               onClick={() => (chReal || ctReal ? setConfirming(true) : file())}
               disabled={!!stops.length || !ready || allSent || !approved || confirming || busy === 'file' || (!dormant && tax === null)}
             >
@@ -748,6 +777,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
             </Button>
           )}
         </div>
+        {byHand && <ManualFiling companyId={companyId} ch={p.ch} onCancel={() => setByHand(false)} onFiled={filedByHand} />}
         {confirming && (
           <div className="space-y-3 rounded-xl border p-4 text-sm">
             <p className="font-medium">File for real?</p>
@@ -823,6 +853,11 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
             {[result.ch, ...result.ct].some((s) => s && ['ERROR', 'REJECT'].includes(s.status)) && (
               <Button variant="outline" onClick={() => setResult(null)}>
                 <IconArrowLeft className="size-4" /> Go back and fix
+              </Button>
+            )}
+            {result.byHand && alsoCt && !ctSent && pre.ct_ready && (
+              <Button variant="outline" onClick={() => setResult(null)}>
+                Send the tax return
               </Button>
             )}
             <Button onClick={close}>Done</Button>

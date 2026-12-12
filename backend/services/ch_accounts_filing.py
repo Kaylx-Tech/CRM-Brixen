@@ -12,6 +12,8 @@ read with GetSubmissionStatus (status()).
   build_ixbrl(data)              the accounts document (XHTML with inline XBRL tags)
   check(data)                    plain-English problems that stop a filing (balance sheet does not balance ...)
   submit(company_id, data, user) builds, sends and records one submission
+  record_manual(company_id, ...) accounts the team filed itself on Companies House's website (WebFiling), recorded like
+                                 an accepted filing; manual_rejected() when Companies House refused them afterwards
   status(submission_id)          asks Companies House for its result; an accepted filing marks the company's
                                  accounts as filed (company_accounts) and tells the client
 
@@ -657,6 +659,7 @@ def _row_out(row):
         'submission_number': row.get('submission_number'),
         'transaction_id': row.get('transaction_id'),
         'test': bool(row.get('gateway_test')),
+        'manual': row.get('transaction_id') == MANUAL,
         'status': row.get('status'),
         'message': row.get('message'),
         'rejections': json.loads(row.get('rejections_json') or '[]'),
@@ -761,6 +764,60 @@ def submit(company_id, data, user=None):
     return _one(sid), None
 
 
+MANUAL = 'manual'  # transaction_id of accounts filed by hand
+
+
+def record_manual(company_id, data, confirmation='', user=None):
+    """Record accounts the team filed itself on Companies House's website (WebFiling): nothing is sent from here. They
+    count as filed, and as last year's accounts next year. Returns (submission, None) or (None, problems list)."""
+    ensure_schema()
+    if not query_db("SELECT 1 FROM companies WHERE id = ?;", (company_id,), one=True):
+        return None, ['Company not found.']
+    problems = check(data, need_auth=False)
+    if problems:
+        return None, problems
+    d = normalise(data)
+    if live_filing('ch_accounts_submissions', company_id, d['period_end']):
+        return None, [f"The accounts to {_long_date(d['period_end'])} are already recorded as filed."]
+    confirmation = re.sub(r'\s+', ' ', str(confirmation or '')).strip()[:60]
+    saved = {k: v for k, v in (data or {}).items() if k not in ('auth_code', 'confirmation_number')}
+    sid = execute_db("""
+        INSERT INTO ch_accounts_submissions (company_id, period_start, period_end, kind, data_json, submission_number,
+                                             transaction_id, gateway_test, status, message, created_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'ACCEPT', 'Filed by hand on the Companies House website.', ?);
+    """, (company_id, d['period_start'], d['period_end'], d['kind'], json.dumps(saved), confirmation, MANUAL,
+          (user or {}).get('id')))
+    _mark_filed(dict(query_db("SELECT * FROM ch_accounts_submissions WHERE id = ?;", (sid,), one=True)), user)
+    if user:
+        from services.smart_intake import log_activity
+        log_activity(user, 'ACCOUNTS_FILED_BY_HAND', 'companies', company_id,
+                     f"Accounts to {d['period_end']} filed by hand on the Companies House website"
+                     + (f", confirmation {confirmation}" if confirmation else ''))
+    return _one(sid), None
+
+
+def manual_rejected(submission_id, user=None):
+    """Companies House refused accounts that were recorded as filed by hand: they are open again, to correct and file
+    once more. Returns (submission, error)."""
+    ensure_schema()
+    row = query_db("SELECT * FROM ch_accounts_submissions WHERE id = ?;", (submission_id,), one=True)
+    if not row or row['transaction_id'] != MANUAL:
+        return None, 'Only accounts filed by hand can be marked as rejected here.'
+    if row['status'] != 'ACCEPT':
+        return _one(submission_id), None
+    _update(submission_id, 'REJECT', 'Filed by hand on the Companies House website, and rejected by Companies House. '
+                                     'Correct the accounts and file them again.', [])
+    execute_db("""UPDATE company_accounts SET status = 'In Progress', filed_at = NULL, updated_at = datetime('now')
+                  WHERE company_id = ? AND period_end = ? AND status = 'Filed';""", (row['company_id'], row['period_end']))
+    execute_db("UPDATE companies SET account_status = 'In Progress' WHERE id = ? AND account_status = 'Filed';",
+               (row['company_id'],))
+    if user:
+        from services.smart_intake import log_activity
+        log_activity(user, 'ACCOUNTS_REJECTED', 'companies', row['company_id'],
+                     f"Accounts to {row['period_end']} (filed by hand) rejected by Companies House")
+    return _one(submission_id), None
+
+
 def _one(sid):
     row = query_db("""SELECT s.*, u.full_name AS created_by_name FROM ch_accounts_submissions s
                       LEFT JOIN users u ON u.id = s.created_by WHERE s.id = ?;""", (sid,), one=True)
@@ -817,7 +874,10 @@ def _mark_filed(row, user=None):
     accounts_type = 'Dormant' if row.get('kind') == 'dormant' else 'Micro-entity'
     existing = query_db("SELECT id, status FROM company_accounts WHERE company_id = ? AND period_end = ?;",
                         (row['company_id'], row['period_end']), one=True)
-    note = f"Filed with Companies House software filing, submission {row['submission_number']}."
+    if row.get('transaction_id') == MANUAL:
+        note = 'Filed by hand on the Companies House website.'
+    else:
+        note = f"Filed with Companies House software filing, submission {row['submission_number']}."
     if existing:
         execute_db("""UPDATE company_accounts SET status = 'Filed', accounts_type = ?, period_start = ?,
                       confirmation_number = ?, notes = ?, filed_at = datetime('now'), updated_at = datetime('now')

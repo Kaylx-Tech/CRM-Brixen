@@ -185,6 +185,16 @@ export default function ChFilingDialog({ open, onClose, company, canSubmit, canE
     onFiled?.()
   }
 
+  const rejected = async (sub) => {
+    setBusy(`rejected-${sub.id}`)
+    const res = await apiRequest(`/admin/accountancy/ch-filing/${sub.id}/rejected`, { method: 'POST', label: 'Rejected', silent: true })
+    setBusy('')
+    if (!res.ok) return toastFail(undefined, res.reason || 'Not saved')
+    toastDone(undefined, 'Marked as rejected: correct the accounts and file them again')
+    load()
+    onFiled?.()
+  }
+
   const checkStatus = async (sub) => {
     setBusy(`status-${sub.id}`)
     const res = await apiRequest(`/admin/accountancy/ch-filing/${sub.id}/status`, { method: 'POST', label: 'Status', silent: true })
@@ -371,10 +381,10 @@ export default function ChFilingDialog({ open, onClose, company, canSubmit, canE
                         <div key={s.id} className="flex flex-col gap-1.5 p-3 text-sm">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${st.cls}`}>
-                              <Icon className="size-3.5" /> {st.label}
+                              <Icon className="size-3.5" /> {s.manual && s.status === 'ACCEPT' ? 'Filed by hand' : st.label}
                             </span>
                             <span className="font-medium">Year end {s.period_end}</span>
-                            {s.submission_number && <span className="text-xs text-muted-foreground">Submission {s.submission_number}</span>}
+                            {s.submission_number && <span className="text-xs text-muted-foreground">{s.manual ? 'Confirmation' : 'Submission'} {s.submission_number}</span>}
                             {s.test && <Badge variant="outline">Test</Badge>}
                             <span className="ml-auto text-xs text-muted-foreground">
                               {when(s.created_at)}
@@ -391,6 +401,13 @@ export default function ChFilingDialog({ open, onClose, company, canSubmit, canE
                                 </li>
                               ))}
                             </ul>
+                          )}
+                          {s.manual && s.status === 'ACCEPT' && canSubmit && (
+                            <div>
+                              <Button size="sm" variant="outline" onClick={() => rejected(s)} disabled={busy === `rejected-${s.id}`}>
+                                {busy === `rejected-${s.id}` && <IconLoader2 className="size-4 animate-spin" />} It was rejected
+                              </Button>
+                            </div>
                           )}
                           {(s.status === 'PENDING' || s.status === 'PARKED') && (
                             <div>

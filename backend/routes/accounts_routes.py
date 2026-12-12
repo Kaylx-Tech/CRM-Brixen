@@ -506,6 +506,8 @@ def _ch_filing_routes(start_response, path, method, user, body):
     POST /api/admin/accountancy/<company>/ch-filing/check    problems that stop the filing
     POST /api/admin/accountancy/<company>/ch-filing/preview  the iXBRL accounts document (html)
     POST /api/admin/accountancy/<company>/ch-filing/submit   send it (admins and managers)
+    POST /api/admin/accountancy/<company>/ch-filing/manual   record accounts filed by hand on Companies House's website
+    POST /api/admin/accountancy/ch-filing/<submission>/rejected  Companies House refused accounts filed by hand
     POST /api/admin/accountancy/ch-filing/<submission>/status  ask Companies House for the result
     """
     from services import ch_accounts_filing as chf
@@ -536,7 +538,16 @@ def _ch_filing_routes(start_response, path, method, user, body):
             return error_response(start_response, err, status_code=400)
         return success_response(start_response, data={'submission': sub})
 
-    m = re.match(r'^/api/(?:admin/)?accountancy/(\d+)/ch-filing(?:/(check|preview|submit))?$', path)
+    m = re.match(r'^/api/(?:admin/)?accountancy/ch-filing/(\d+)/rejected$', path)
+    if m and method == 'POST':
+        if role not in ('SUPER_ADMIN', 'ADMIN', 'MANAGER'):
+            return error_response(start_response, "Only admins and managers can change a filing", status_code=403)
+        sub, err = chf.manual_rejected(int(m.group(1)), user)
+        if err:
+            return error_response(start_response, err, status_code=400)
+        return success_response(start_response, data={'submission': sub})
+
+    m = re.match(r'^/api/(?:admin/)?accountancy/(\d+)/ch-filing(?:/(check|preview|submit|manual))?$', path)
     if not m:
         return error_response(start_response, "Not found", status_code=404)
     company_id, action = int(m.group(1)), m.group(2)
@@ -555,10 +566,13 @@ def _ch_filing_routes(start_response, path, method, user, body):
     if action == 'preview':
         problems = chf.check(body)
         return success_response(start_response, data={'html': chf.build_ixbrl(body), 'problems': problems})
-    if action == 'submit':
+    if action in ('submit', 'manual'):
         if role not in ('SUPER_ADMIN', 'ADMIN', 'MANAGER'):
             return error_response(start_response, "Only admins and managers can file at Companies House", status_code=403)
-        sub, problems = chf.submit(company_id, body, user)
+        if action == 'manual':
+            sub, problems = chf.record_manual(company_id, body, body.get('confirmation_number'), user)
+        else:
+            sub, problems = chf.submit(company_id, body, user)
         if problems:
             return json_response(start_response, {'success': False, 'error': problems[0], 'problems': problems},
                                  status_code=400)
