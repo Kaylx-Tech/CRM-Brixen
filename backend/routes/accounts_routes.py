@@ -85,6 +85,8 @@ def handle_accountancy_routes(environ, start_response, path, method, user, body,
                 c.name ASC;
         """, params)
 
+        from services import accounts_orders
+        ordered = accounts_orders.open_orders() if is_staff else {}
         filings_data = []
         overdue_count = 0
         due_60_count = 0
@@ -186,7 +188,8 @@ def handle_accountancy_routes(environ, start_response, path, method, user, body,
                 "status": status,
                 "filing_id": r.get('filing_id'),
                 "confirmation_number": r.get('confirmation_number') or "",
-                "notes": r.get('filing_notes') or ""
+                "notes": r.get('filing_notes') or "",
+                "accounts_order": ordered.get(cid)
             })
 
         return success_response(start_response, data={
@@ -216,7 +219,15 @@ def handle_accountancy_routes(environ, start_response, path, method, user, body,
             ORDER BY c.name ASC;
         """)
 
+        from services import accounts_orders
+        ordered = accounts_orders.open_orders()
         due = _accounts_due(rows)
+        # a company can have a row per period: its order shows on the one still to file, else the latest
+        order_row = {}
+        for at, r in enumerate(rows):
+            key = (r.get('status') not in ('Filed', 'Submitted'), str(r.get('period_end') or ''))
+            if r['company_id'] in ordered and (r['company_id'] not in order_row or key > order_row[r['company_id']][0]):
+                order_row[r['company_id']] = (key, at)
         accounts = []
         for at, r in enumerate(rows):
             period_str = "2024-2025"
@@ -247,12 +258,15 @@ def handle_accountancy_routes(environ, start_response, path, method, user, body,
                 "net_profit": net_profit_str,
                 "filed_at": r.get('filed_at'),
                 "due_date": due[at][0],
-                "due_state": due[at][1]
+                "due_state": due[at][1],
+                "accounts_order": ordered[r['company_id']] if order_row.get(r['company_id'], (0, -1))[1] == at else None
             })
 
-        # accounts that are late come first (the longest late on top), then those due in 60 days, then the rest by name
+        # companies that ordered their accounts come first, then accounts that are late (the longest late on top), then
+        # those due in 60 days, then the rest by name; the ordered ones follow the same order among themselves
         rank = {'overdue': 0, 'soon': 1}
-        accounts.sort(key=lambda a: (rank.get(a['due_state'], 2), a['due_date'] if a['due_state'] else ''))
+        accounts.sort(key=lambda a: (not a['accounts_order'], rank.get(a['due_state'], 2),
+                                     a['due_date'] if a['due_state'] else ''))
         return success_response(start_response, data={"accounts": accounts})
 
     # ── 3. GET /api/admin/accountancy/hmrc ──────────────────────────────────

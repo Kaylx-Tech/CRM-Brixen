@@ -438,6 +438,11 @@ const Accountancy = () => {
             <span className="text-sm text-muted-foreground mt-0.5">
               {item.type || "Micro-entity Balance Sheet"} • Period {item.period || "2024-2025"}
             </span>
+            {item.accounts_order && (
+              <Badge className="mt-1 w-fit bg-violet-50 text-violet-700 dark:bg-violet-950 dark:text-violet-300" title={item.accounts_order.service}>
+                Accounts ordered · {item.accounts_order.number}
+              </Badge>
+            )}
           </div>
         )
       },
@@ -897,7 +902,7 @@ const Accountancy = () => {
           <Button
             onClick={() => {
               if (filings.length > 0) {
-                setSelectedRecord(filings[0])
+                setSelectedRecord(null)
                 setIsFileModalOpen(true)
               } else {
                 toast.error("No companies available to file accounts.")

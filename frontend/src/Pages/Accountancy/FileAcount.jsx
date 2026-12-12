@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useMemo } from 'react'
 import {
   Dialog,
   DialogContent,
@@ -16,6 +16,7 @@ import {
   SelectContent,
   SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
@@ -96,7 +97,15 @@ const InlineDatePicker = ({ dateString, onChange }) => {
   );
 };
 
-const FileAccount = ({ isOpen, onClose, company, companies = [], onFileSubmitted }) => {
+const NO_COMPANIES = []
+
+const FileAccount = ({ isOpen, onClose, company, companies: allCompanies = NO_COMPANIES, onFileSubmitted }) => {
+  // companies that ordered their accounts come first (the oldest order on top), then everyone else as before
+  const { ordered, others, companies } = useMemo(() => {
+    const ordered = allCompanies.filter((c) => c.accounts_order).sort((a, b) => a.accounts_order.id - b.accounts_order.id)
+    const others = allCompanies.filter((c) => !c.accounts_order)
+    return { ordered, others, companies: [...ordered, ...others] }
+  }, [allCompanies])
   const [selectedCompanyId, setSelectedCompanyId] = useState('')
   const [accountsType, setAccountsType] = useState('Micro-entity')
   const [status, setStatus] = useState('In progress')
@@ -247,8 +256,20 @@ const FileAccount = ({ isOpen, onClose, company, companies = [], onFileSubmitted
                   </SelectTrigger>
                   <SelectContent className="max-h-60 w-(--anchor-width) overflow-hidden p-0">
                     <ScrollArea className="h-60 w-full p-1">
+                      {ordered.length > 0 && (
+                        <SelectGroup>
+                          <SelectLabel>Accounts ordered</SelectLabel>
+                          {ordered.map((c) => (
+                            <SelectItem key={c.id || c.company_id} value={String(c.id || c.company_id)}>
+                              {c.company_name} {c.company_number ? `(${c.company_number})` : ''}
+                              <span className="text-muted-foreground">{c.accounts_order.number}</span>
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      )}
                       <SelectGroup>
-                        {companies.map((c) => (
+                        {ordered.length > 0 && others.length > 0 && <SelectLabel>All other companies</SelectLabel>}
+                        {others.map((c) => (
                           <SelectItem key={c.id || c.company_id} value={String(c.id || c.company_id)}>
                             {c.company_name} {c.company_number ? `(${c.company_number})` : ''}
                           </SelectItem>
@@ -262,6 +283,11 @@ const FileAccount = ({ isOpen, onClose, company, companies = [], onFileSubmitted
                     </ScrollArea>
                   </SelectContent>
                 </Select>
+                {currentCompany?.accounts_order && (
+                  <p className="text-sm text-muted-foreground">
+                    Ordered: {currentCompany.accounts_order.service} · {currentCompany.accounts_order.number}
+                  </p>
+                )}
                 <FieldMessage message={filingErrors.errors.company_id} />
               </div>
 
