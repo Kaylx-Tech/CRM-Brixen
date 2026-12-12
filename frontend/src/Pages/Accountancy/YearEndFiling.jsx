@@ -97,6 +97,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
   const [stepAt, setStepAt] = useState(0)
   const [tax, setTax] = useState(null)
   const [taxProblems, setTaxProblems] = useState([])
+  const [returns, setReturns] = useState([]) // the tax returns these accounts need: [{period_start, period_end, tax, owed}]
   const [busy, setBusy] = useState('')
   const [alsoCt, setAlsoCt] = useState(true)
   const [result, setResult] = useState(null)
@@ -171,18 +172,20 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
     setStepAt(typeof v === 'function' ? v(step) : v)
   }
   const current = steps[Math.min(step, steps.length - 1)]
-  const p = useMemo(() => (pre ? plan(a, pre, tax || 0) : null), [a, pre, tax])
+  const p = useMemo(() => (pre ? plan(a, pre, tax || 0, undefined, returns) : null), [a, pre, tax, returns])
 
   // the tax is worked out on the server (the same calculation the CT600 uses) once the money questions are answered
-  const taxInput = p && !p.dormant ? JSON.stringify(p.taxInput) : null
+  const taxInput = p ? JSON.stringify(p.taxInput) : null
   useEffect(() => {
     if (!taxInput || !companyId) return undefined
     clearTimeout(timer.current)
     timer.current = setTimeout(() => {
-      apiRequest(`/admin/accountancy/${companyId}/ct600/calculate`, { method: 'POST', body: JSON.parse(taxInput), silent: true, label: 'Tax' }).then((res) => {
+      apiRequest(`/admin/accountancy/${companyId}/ct600/returns`, { method: 'POST', body: JSON.parse(taxInput), silent: true, label: 'Tax' }).then((res) => {
         if (!res.ok) return
-        setTax(Number(res.data.data.summary.tax_payable) || 0)
-        setTaxProblems(res.data.data.problems || [])
+        const list = res.data.data.returns
+        setTax(list.reduce((s, r) => s + (Number(r.summary.tax_payable) || 0), 0))
+        setTaxProblems([...new Set(list.flatMap((r) => r.problems || []))])
+        setReturns(list.map((r) => ({ period_start: r.data.period_start, period_end: r.data.period_end, tax: Number(r.summary.tax_payable) || 0, owed: Number(r.summary.outstanding) || 0 })))
       })
     }, 400)
     return () => clearTimeout(timer.current)
@@ -233,7 +236,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
     if (current === 'company') return pre?.period_start && pre?.period_end && (pre.auth_code || a.auth_code)
     // a dormant company that never traded often has no UTR: only a tax return needs it
     if (current === 'traded') return (a.traded === 'yes' && utrOk) || (a.traded === 'no' && a.ever_traded)
-    if (current === 'last_year') return pre?.last_year || a.first_year === 'yes' || (a.first_year === 'no' && a.prior_start && a.prior_end)
+    if (current === 'last_year') return pre?.last_year || (a.first_year === 'yes' && (dormant || !a.trade_start || (a.trade_start >= pre.period_start && a.trade_start <= pre.period_end))) || (a.first_year === 'no' && a.prior_start && a.prior_end)
     if (current === 'equipment') return a.equipment
     if (current === 'tax') return a.losses && a.associated
     if (current === 'report') return approved
@@ -241,12 +244,21 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
     return true
   }
 
-  const preview = async (which) => {
-    setBusy(`preview-${which}`)
+  // the one or two returns to send, made from the final answers
+  const finalReturns = async () => {
+    const res = await apiRequest(`/admin/accountancy/${companyId}/ct600/returns`, { method: 'POST', body: { ...p.ct, utr: String(p.ct.utr).replace(/\s/g, '') }, label: 'Tax return', silent: true })
+    return res.ok ? res.data.data.returns : null
+  }
+
+  const preview = async (which, at = 0) => {
+    setBusy(which === 'accounts' ? 'preview-accounts' : `preview-tax-${at}`)
+    const one = which === 'accounts' ? null : (await finalReturns())?.[at]
     const res =
       which === 'accounts'
         ? await apiRequest(`/admin/accountancy/${companyId}/ch-filing/preview`, { method: 'POST', body: p.ch, label: 'Preview' })
-        : await apiRequest(`/admin/accountancy/${companyId}/ct600/preview`, { method: 'POST', body: { ...p.ct, doc: 'computations' }, label: 'Preview' })
+        : one
+          ? await apiRequest(`/admin/accountancy/${companyId}/ct600/preview`, { method: 'POST', body: { ...one.data, doc: 'computations' }, label: 'Preview' })
+          : { ok: false }
     setBusy('')
     if (!res.ok) return
     const url = URL.createObjectURL(new Blob([res.data.data.html], { type: 'text/html' }))
@@ -257,7 +269,14 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
   const file = async () => {
     setBusy('file')
     setConfirming(false)
-    const out = {}
+    const out = { ct: [] }
+    // the returns are made before anything goes out: the accounts must carry the same tax as the returns
+    const list = alsoCt && !ctSent ? await finalReturns() : []
+    if (!list || (list.length && !dormant && Math.round(list.reduce((s, r) => s + Number(r.summary.tax_payable), 0)) !== p.taxForYear)) {
+      setBusy('')
+      toastFail(undefined, 'The tax is still being worked out. Nothing was sent: wait a moment and try again.')
+      return
+    }
     const failed = (r) => ({ status: 'ERROR', message: r.reason, errors: (r.data?.problems || []).filter((t) => t !== r.reason).map((t) => ({ text: t })) })
     if (chSent) {
       out.ch = { status: 'ACCEPT', message: 'Already sent to Companies House earlier: not sent again.' }
@@ -265,9 +284,14 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
       const ch = await apiRequest(`/admin/accountancy/${companyId}/ch-filing/submit`, { method: 'POST', body: p.ch, label: 'Companies House', silent: true })
       out.ch = ch.ok ? ch.data.data.submission : failed(ch)
     }
-    if (alsoCt && !ctSent && !['ERROR', 'REJECT'].includes(out.ch?.status)) {
-      const ct = await apiRequest(`/admin/accountancy/${companyId}/ct600/submit`, { method: 'POST', body: { ...p.ct, utr: String(p.ct.utr).replace(/\s/g, '') }, label: 'HMRC', silent: true })
-      out.ct = ct.ok ? ct.data.data.submission : failed(ct)
+    if (!['ERROR', 'REJECT'].includes(out.ch?.status)) {
+      for (const r of list) {
+        if (pre.ct_live && pre.sent?.ct?.[r.data.period_end]) continue
+        const ct = await apiRequest(`/admin/accountancy/${companyId}/ct600/submit`, { method: 'POST', body: r.data, label: 'HMRC', silent: true })
+        const got = ct.ok ? ct.data.data.submission : failed(ct)
+        out.ct.push({ ...got, from: r.data.period_start, to: r.data.period_end })
+        if (['ERROR', 'REJECT'].includes(got.status)) break
+      }
     }
     setBusy('')
     setResult(out)
@@ -277,10 +301,10 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
       ...x,
       sent: {
         ch: { ...(x.sent?.ch || {}), ...(gone(out.ch, x.ch_live) ? { [x.period_end]: out.ch.status } : {}) },
-        ct: { ...(x.sent?.ct || {}), ...(gone(out.ct, x.ct_live) ? { [x.period_end]: out.ct.status } : {}) },
+        ct: { ...(x.sent?.ct || {}), ...Object.fromEntries(out.ct.filter((r) => gone(r, x.ct_live)).map((r) => [r.to, r.status])) },
       },
     }))
-    const fault = [out.ch, out.ct].find((s) => s && ['ERROR', 'REJECT'].includes(s.status))
+    const fault = [out.ch, ...out.ct].find((s) => s && ['ERROR', 'REJECT'].includes(s.status))
     if (fault) toastFail(undefined, fault.message || 'Not sent')
     else if (pre.ch_live && (!alsoCt || pre.ct_live)) dropDraft()
     onFiled?.()
@@ -288,7 +312,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
 
   // real filings already sent for this year end (they are never sent twice)
   const chSent = !!(pre?.ch_live && pre.sent?.ch?.[pre.period_end])
-  const ctSent = !!(pre?.ct_live && pre.sent?.ct?.[pre.period_end])
+  const ctSent = !!(pre?.ct_live && pre.sent?.ct?.[pre.period_end]) && returns.every((r) => pre.sent.ct[r.period_end])
   const ready = pre && (chSent || pre.ch_ready) && (!alsoCt || ctSent || pre.ct_ready)
   const allSent = chSent && (!alsoCt || ctSent)
   // Companies House and HMRC are switched from test to live separately
@@ -301,7 +325,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
     ? [
         ...p.stops,
         // what stops the tax return only matters when it is sent
-        ...(alsoCt && !dormant ? taxProblems.filter((t) => !/Accounts:/.test(t) && !/principal activity/i.test(t)) : []),
+        ...(alsoCt && !dormant ? taxProblems.filter((t) => !/^Accounts: (The approval|The accounts can only|Enter)/.test(t) && !/principal activity/i.test(t)).map((t) => t.replace(/^Accounts: /, '')) : []),
         ...(alsoCt && dormant && !utrOk ? ['The tax return needs the company’s UTR (10 digits, first step). If HMRC did not ask for a return, untick “Also send the Company Tax Return” below.'] : []),
         ...(a.approval_date && pre?.period_end && a.approval_date <= pre.period_end ? ['The director can only approve the accounts after the year has ended. Change the approval date (Last details).'] : []),
         ...(a.approval_date > today() ? ['The approval date is in the future. Change it (Last details).'] : []),
@@ -384,6 +408,22 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
         return (
           <Question title="Is this the company’s first financial year?" hint="The first year starts on the day the company was set up.">
             <YesNo value={a.first_year} onChange={set('first_year')} />
+            {a.first_year === 'yes' && !dormant && (
+              <div className="space-y-2 pt-2">
+                <TextField
+                  label="When did the company start doing business?"
+                  type="date"
+                  value={a.trade_start}
+                  onChange={set('trade_start')}
+                  hint={`The day of its first sale, purchase or work. Leave it empty if that was ${longDate(pre.period_start)}, the first day. Corporation Tax starts on this day: use the date given to HMRC.`}
+                />
+                {a.trade_start && (a.trade_start < pre.period_start || a.trade_start > pre.period_end) && (
+                  <Note>
+                    This date must be between {longDate(pre.period_start)} and {longDate(pre.period_end)}.
+                  </Note>
+                )}
+              </div>
+            )}
             {a.first_year === 'no' && (
               <div className="space-y-3 pt-2">
                 <p className="text-sm text-muted-foreground">Copy these from last year’s accounts (the balance sheet and profit and loss), or ask whoever filed them.</p>
@@ -467,6 +507,11 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
             {a.equipment === 'yes' && (
               <div className="pt-2">
                 <Amount label="Total cost of the equipment bought this year" value={a.equipment_cost} onChange={set('equipment_cost')} autoFocus />
+                {returns.length > 1 && (
+                  <div className="mt-3">
+                    <Amount label={`How much of it was bought on or before ${longDate(returns[0].period_end)}?`} hint="HMRC needs two tax returns for this long year: each one claims what was bought in its time." value={a.equipment_early} onChange={set('equipment_early')} />
+                  </div>
+                )}
                 <p className="mt-2 text-xs text-muted-foreground">
                   The accounts spread its cost over the years it is used (25% a year). For tax, the full cost is claimed this year.
                 </p>
@@ -608,10 +653,13 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
           </Note>
         )
       return (
-        <Question title={[result.ch, result.ct].some((s) => s && ['ERROR', 'REJECT'].includes(s.status)) ? 'Not everything was sent' : 'Sent'} hint="Results also show on the company’s Companies House and CT600 screens, with Check status.">
+        <Question title={[result.ch, ...result.ct].some((s) => s && ['ERROR', 'REJECT'].includes(s.status)) ? 'Not everything was sent' : 'Sent'} hint="Results also show on the company’s Companies House and CT600 screens, with Check status.">
           {row('Companies House accounts', result.ch)}
-          {row('HMRC tax return', result.ct)}
-          {alsoCt && !result.ct && !ctSent && <Note>The tax return was not sent, because the accounts did not go through. Fix the accounts first.</Note>}
+          {result.ct.map((r) => (
+            <div key={r.to}>{row(result.ct.length > 1 || returns.length > 1 ? `HMRC tax return, ${longDate(r.from)} to ${longDate(r.to)}` : 'HMRC tax return', r)}</div>
+          ))}
+          {returns.length > 1 && result.ct.length === 1 && ['ERROR', 'REJECT'].includes(result.ct[0].status) && result.ct[0].to !== returns[1].period_end && <Note>The second tax return was not sent: fix the first one and send again.</Note>}
+          {alsoCt && !result.ct.length && !ctSent && <Note>The tax return was not sent, because the accounts did not go through. Fix the accounts first.</Note>}
         </Question>
       )
     }
@@ -625,10 +673,25 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
           {!dormant && line('Corporation Tax for the year', tax === null ? '…' : money(p.taxForYear), true)}
           {line('What the company is worth at the year end', money(p.netAssets))}
         </div>
-        {!dormant && p.taxStillOwed > 0 && p.due && (
-          <Note>
-            Pay <strong>{money(p.taxStillOwed)}</strong> Corporation Tax to HMRC by <strong>{longDate(p.due.payTax)}</strong>.
-          </Note>
+        {!dormant &&
+          p.payments.map((x) => (
+            <Note key={x.period_end}>
+              Pay <strong>{money(x.owed)}</strong> Corporation Tax to HMRC by <strong>{longDate(x.by)}</strong>.
+            </Note>
+          ))}
+        {alsoCt && returns.length > 1 && (
+          <div className="rounded-xl border p-3 text-sm">
+            <p className="font-medium">HMRC gets two tax returns</p>
+            <p className="text-muted-foreground">One return covers at most 12 months, so this long year is split by days. Both go with one click.</p>
+            {returns.map((r) => (
+              <div key={r.period_end} className="flex justify-between gap-4 pt-1.5">
+                <span>
+                  {longDate(r.period_start)} to {longDate(r.period_end)}
+                </span>
+                {!dormant && <span className="tabular-nums">tax {money(r.tax)}</span>}
+              </div>
+            ))}
+          </div>
         )}
         {p.due && (
           <p className="text-xs text-muted-foreground">
@@ -643,9 +706,6 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
         {p.warnings.map((t) => (
           <Note key={t}>{t}</Note>
         ))}
-        {alsoCt && taxProblems.some((t) => /at most 12 months/.test(t)) && (
-          <Note>You can still send the accounts to Companies House from here: untick the tax return below. An accountant then sends HMRC the two tax returns.</Note>
-        )}
         {bankInfo?.missing?.length > 0 && (
           <Note>The bank statements do not add up by themselves ({bankInfo.missing.map((m) => m.name).join(', ')}): a page or a month seems to be missing. See the bank statements step.</Note>
         )}
@@ -671,11 +731,12 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
           <Button variant="outline" onClick={() => preview('accounts')} disabled={busy === 'preview-accounts'}>
             {busy === 'preview-accounts' ? <IconLoader2 className="size-4 animate-spin" /> : <IconEye className="size-4" />} See the accounts
           </Button>
-          {!dormant && (
-            <Button variant="outline" onClick={() => preview('tax')} disabled={busy === 'preview-tax'}>
-              {busy === 'preview-tax' ? <IconLoader2 className="size-4 animate-spin" /> : <IconEye className="size-4" />} See the tax calculation
-            </Button>
-          )}
+          {!dormant &&
+            (returns.length ? returns : [null]).map((r, i) => (
+              <Button key={i} variant="outline" onClick={() => preview('tax', i)} disabled={busy === `preview-tax-${i}`}>
+                {busy === `preview-tax-${i}` ? <IconLoader2 className="size-4 animate-spin" /> : <IconEye className="size-4" />} See the tax calculation{returns.length > 1 ? ` ${i + 1}` : ''}
+              </Button>
+            ))}
           {canSubmit && (
             <Button
               className="ml-auto"
@@ -692,7 +753,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
             <p className="font-medium">File for real?</p>
             <ul className="list-disc space-y-1 pl-5">
               {!chSent && <li>Accounts to Companies House: {pre.ch_live ? 'for real, they go on the public register' : 'test only, nothing is filed'}</li>}
-              {alsoCt && !ctSent && <li>Tax return to HMRC: {pre.ct_live ? 'for real' : 'test only, nothing is filed'}</li>}
+              {alsoCt && !ctSent && <li>{returns.length > 1 ? 'Two tax returns' : 'Tax return'} to HMRC: {pre.ct_live ? 'for real' : 'test only, nothing is filed'}</li>}
             </ul>
             <div className="flex flex-wrap justify-end gap-2">
               <Button variant="outline" onClick={() => setConfirming(false)}>
@@ -759,7 +820,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
           </div>
         ) : (
           <div className="flex justify-end gap-2 border-t pt-4">
-            {[result.ch, result.ct].some((s) => s && ['ERROR', 'REJECT'].includes(s.status)) && (
+            {[result.ch, ...result.ct].some((s) => s && ['ERROR', 'REJECT'].includes(s.status)) && (
               <Button variant="outline" onClick={() => setResult(null)}>
                 <IconArrowLeft className="size-4" /> Go back and fix
               </Button>

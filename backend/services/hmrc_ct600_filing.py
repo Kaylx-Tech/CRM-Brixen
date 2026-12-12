@@ -34,7 +34,7 @@ import json
 import re
 import time
 import urllib.request
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 
 from db import execute_db, query_db
 from services import ch_accounts_filing as chf
@@ -184,8 +184,9 @@ def _accounts_data(data):
         'kind': 'dormant' if dormant else 'micro',
         'company_name': data.get('company_name'),
         'company_number': data.get('company_number'),
-        'period_start': data.get('period_start'),
-        'period_end': data.get('period_end'),
+        # accounts for more than 12 months (or from before the business started) go with each return they cover
+        'period_start': data.get('accounts_start') or data.get('period_start'),
+        'period_end': data.get('accounts_end') or data.get('period_end'),
         'include_pl': not dormant,
         'never_traded': bool(data.get('never_traded')),
     })
@@ -211,6 +212,11 @@ def normalise(data):
         # an overdrawn director's or shareholder's loan at the period end needs the CT600A pages (not built yet)
         'loan_to_participators': bool(data.get('loan_to_participators')),
         'accounts': acc,
+        'accounts_start': acc['period_start'],
+        'accounts_end': acc['period_end'],
+        # the profit is spread by days from here to the end of the accounts (a new company: when it started business)
+        'trade_start': str(data.get('trade_start') or '')[:10] or acc['period_start'],
+        'multiple': bool(data.get('multiple')),
         'bad_numbers': [],
     }
     # starting points from the profit and loss account when the team has not typed them
@@ -237,6 +243,64 @@ def _money(value):
     return Decimal(value).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
 
+def _share(d, amount):
+    """The part of an amount for the whole accounts that falls in this return, by days (CTA 2010 s1172). Worked out
+    from running totals, so the returns for one set of accounts always add up to the amount."""
+    start, end = _d(d['period_start']), _d(d['period_end'])
+    first, last = _d(d['trade_start']), _d(d['accounts_end'])
+    if not (start and end and first and last) or (start <= first and end >= last) or not first <= start <= end <= last:
+        return amount
+    total = (last - first).days + 1
+
+    def upto(days):
+        return int((Decimal(amount) * days / total).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+
+    return upto((end - first).days + 1) - upto((start - first).days)
+
+
+def split(data):
+    """The returns HMRC needs for one set of accounts. data: the form, with the period of the accounts as its period,
+    trade_start (when a new company started business) and comp.capital_allowances_first (equipment bought in the first
+    return's period). A return covers at most 12 months: longer accounts need two. A loss goes on to the next return,
+    and tax already paid goes to the first return first."""
+    data = dict(data) if isinstance(data, dict) else {}
+    comp = dict(data.get('comp') or {})
+    in_first = comp.pop('capital_allowances_first', None)
+    data['comp'] = comp
+    start, end = _d(data.get('period_start')), _d(data.get('period_end'))
+    began = _d(data.get('trade_start'))
+    if not start or not end or end < start:
+        return [data]
+    dormant = str(data.get('kind') or '') == 'dormant'
+    first = began if began and start < began <= end and not dormant else start
+    ends = []
+    at = first
+    while at <= end and len(ends) < 2:
+        stop = min(_twelve_months_on(at), end)
+        ends.append((at, stop))
+        at = stop + datetime.timedelta(days=1)
+    if len(ends) == 1 and first == start:
+        data.pop('trade_start', None)
+        return [data]
+    out = []
+    losses, paid = comp.get('losses_brought_forward'), max(chf._num(comp.get('tax_already_paid')) or 0, 0)
+    equipment = max(chf._num(comp.get('capital_allowances')) or 0, 0)
+    early = min(max(chf._num(in_first) or 0, 0), equipment) if len(ends) > 1 else equipment
+    for i, (a, b) in enumerate(ends):
+        one = dict(data, period_start=a.isoformat(), period_end=b.isoformat(), accounts_start=start.isoformat(),
+                   accounts_end=end.isoformat(), trade_start=first.isoformat(), multiple=len(ends) > 1)
+        one['comp'] = dict(comp, losses_brought_forward=losses, tax_already_paid=0,
+                           capital_allowances=early if i == 0 else equipment - early)
+        r = compute(one)
+        # the last return takes whatever is left, so nothing paid is lost (more than the tax shows as overpaid)
+        here = paid if i == len(ends) - 1 else min(paid, int(r['tax_payable'].to_integral_value(rounding=ROUND_DOWN)))
+        one['comp']['tax_already_paid'] = here
+        paid -= here
+        losses = r['losses_carried_forward']
+        out.append(one)
+    return out
+
+
 def compute(data):
     """The tax computation as a dict of whole-pound and pound-and-pence amounts."""
     d = data if isinstance(data, dict) and 'bad_numbers' in data and 'utr' in data else normalise(data)
@@ -251,7 +315,9 @@ def compute(data):
     else:
         r['add_backs'] = sum(max(d[k], 0) for k, _l, _t in ADD_BACKS)
         r['deductions'] = sum(max(d[k], 0) for k, _l, _t in DEDUCTIONS)
-        r['adjusted'] = d['profit_before_tax'] + r['add_backs'] - r['deductions']
+        r['adjusted_whole'] = d['profit_before_tax'] + r['add_backs'] - r['deductions']
+        r['adjusted'] = _share(d, r['adjusted_whole'])
+        r['turnover'] = _share(d, max(d['turnover'], 0))
         r['after_ca'] = r['adjusted'] - max(d['capital_allowances'], 0)
         r['trading_profit'] = max(r['after_ca'], 0)
         r['loss_arising'] = max(-r['after_ca'], 0)
@@ -327,8 +393,11 @@ def check(data):
         problems.append('Enter the start and end of the accounting period (the end must be after the start).')
     else:
         if end > _twelve_months_on(start):
-            problems.append('A Company Tax Return covers at most 12 months. For a longer period of accounts, file '
-                            'two returns (this screen does not do that yet).')
+            problems.append('A Company Tax Return covers at most 12 months. For longer accounts use "Year-end filing '
+                            '(guided)", which makes the two returns HMRC needs.')
+        acc_start, acc_end = _d(d['accounts_start']), _d(d['accounts_end'])
+        if acc_start and acc_end and not (acc_start <= start and end <= acc_end):
+            problems.append('The return must fall inside the period of the accounts.')
         if start < datetime.date(FIRST_FY, 4, 1):
             problems.append('This screen only files periods that start on or after 1 April 2023.')
         if end >= today:
@@ -407,11 +476,17 @@ def build_computations(data):
                 f'</xbrli:identifier><xbrli:segment>{seg}</xbrli:segment></xbrli:entity>'
                 f'<xbrli:period>{per}</xbrli:period></xbrli:context>')
 
+    # the accounts can cover longer than this return: their figures carry the accounts' own dates
+    long_accounts = (d['trade_start'], d['accounts_end']) != (start, end) and not r['dormant']
+    whole = 'accounts' if long_accounts else 'trade'
     contexts = (
         context('company_info', end, [('BusinessTypeDimension', 'Company')]) +
         context('company', (start, end), [('BusinessTypeDimension', 'Company')]) +
         context('trade', (start, end), [('BusinessTypeDimension', 'Trade'), ('LossReformDimension', 'Post-lossReform'),
-                                        ('TerritoryDimension', 'UK')])
+                                        ('TerritoryDimension', 'UK')]) +
+        (context('accounts', (d['trade_start'], d['accounts_end']),
+                 [('BusinessTypeDimension', 'Trade'), ('LossReformDimension', 'Post-lossReform'),
+                  ('TerritoryDimension', 'UK')]) if long_accounts else '')
     )
     units = ('<xbrli:unit id="GBP"><xbrli:measure>iso4217:GBP</xbrli:measure></xbrli:unit>'
              '<xbrli:unit id="pure"><xbrli:measure>xbrli:pure</xbrli:measure></xbrli:unit>')
@@ -442,17 +517,26 @@ def build_computations(data):
                     'profits chargeable to Corporation Tax.</p>')
     else:
         trade = [row('Profit/(loss) before tax per statutory accounts',
-                     money('ProfitLossPerAccounts', 'trade', d['profit_before_tax']))]
+                     money('ProfitLossPerAccounts', whole, d['profit_before_tax']))]
         if r['add_backs']:
             trade.append('<tr class="head"><td colspan="2">Accounting disallowable expenditure added back</td></tr>')
             for key, label, tag in ADD_BACKS:
                 if d[key] > 0:
-                    trade.append(row(label, money(tag, 'trade', d[key])))
+                    trade.append(row(label, money(tag, whole, d[key])))
         if r['deductions']:
             trade.append('<tr class="head"><td colspan="2">Accounting non-taxable income deducted</td></tr>')
             for key, label, tag in DEDUCTIONS:
                 if d[key] > 0:
-                    trade.append(row(label, money(tag, 'trade', -d[key])))
+                    trade.append(row(label, money(tag, whole, -d[key])))
+        if long_accounts:
+            days = (_d(end) - _d(start)).days + 1
+            total = (_d(d['accounts_end']) - _d(d['trade_start'])).days + 1
+            amount = r['adjusted_whole']
+            trade.append(row(f'Adjusted result for the accounts, {chf._long_date(d["trade_start"])} to '
+                             f'{chf._long_date(d["accounts_end"])} ({total} days)',
+                             f'({-amount:,})' if amount < 0 else f'{amount:,}'))
+            trade.append(f'<tr class="head"><td colspan="2">Time apportioned to this return: {days} of {total} days'
+                         '</td></tr>')
         if r['adjusted'] >= 0:
             trade.append(row('Adjusted profit', money('AdjustedProfitForThePeriod', 'trade', r['adjusted']), ' class="total"'))
         else:
@@ -561,11 +645,15 @@ def build_ct600(data, irmark='', sender='Agent', accounts_html=None, computation
     summary = '<ReturnInfoSummary>'
     if r['overpaid'] > 0:
         summary += '<ThisPeriod>yes</ThisPeriod>'
-    summary += '<Accounts><ThisPeriodAccounts>yes</ThisPeriodAccounts></Accounts>'
+    if d['multiple']:
+        summary += '<MultipleReturns>yes</MultipleReturns>'
+    same = (d['accounts_start'], d['accounts_end']) == (d['period_start'], d['period_end'])
+    summary += ('<Accounts><ThisPeriodAccounts>yes</ThisPeriodAccounts></Accounts>' if same
+                else '<Accounts><DifferentPeriod>yes</DifferentPeriod></Accounts>')
     summary += ('<Computations><NoComputationsReason>Company dormant</NoComputationsReason></Computations>' if dormant
                 else '<Computations><ThisPeriodComputations>yes</ThisPeriodComputations></Computations>')
     summary += '</ReturnInfoSummary>'
-    turnover = '' if dormant else f'<Turnover><Total>{_pounds(max(d["turnover"], 0))}</Total></Turnover>'
+    turnover = '' if dormant else f'<Turnover><Total>{_pounds(r["turnover"])}</Total></Turnover>'
 
     calc = '<CompanyTaxCalculation><Income>'
     if r['trading_profit'] > 0:
@@ -833,6 +921,12 @@ def prefill(company_id):
     if last:
         try:
             saved = json.loads(last['data_json'] or '{}')
+            if saved.get('accounts_start'):
+                # one of two returns for long accounts: this screen starts from the accounts again
+                for key in ('kind', 'principal_activity', 'declarant_name', 'declarant_status', 'exports'):
+                    if key in saved:
+                        out[key] = saved[key]
+                raise ValueError
             for key in ('kind', 'period_start', 'period_end', 'principal_activity', 'declarant_name',
                         'declarant_status', 'accounts', 'comp', 'never_traded', 'exports'):
                 if key in saved:

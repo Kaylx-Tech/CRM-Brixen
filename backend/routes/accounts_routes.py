@@ -708,6 +708,7 @@ def _ct600_routes(start_response, path, method, user, body):
     GET  /api/admin/accountancy/<company>/ct600              form starting values, earlier returns, settings
     GET  /api/admin/accountancy/<company>/ct600/companies-house   accounts from the last Companies House filing
     POST /api/admin/accountancy/<company>/ct600/calculate    the tax computation and problems that stop the return
+    POST /api/admin/accountancy/<company>/ct600/returns      the one or two returns for a set of accounts
     POST /api/admin/accountancy/<company>/ct600/preview      {doc: accounts|computations} the iXBRL document (html)
     POST /api/admin/accountancy/<company>/ct600/submit       send it (admins and managers)
     POST /api/admin/accountancy/ct600/<submission>/status    ask HMRC for the answer
@@ -747,7 +748,7 @@ def _ct600_routes(start_response, path, method, user, body):
             return error_response(start_response, "Company not found", status_code=404)
         return success_response(start_response, data={'prefill': found})
 
-    m = re.match(r'^/api/(?:admin/)?accountancy/(\d+)/ct600(?:/(calculate|preview|submit|companies-house))?$', path)
+    m = re.match(r'^/api/(?:admin/)?accountancy/(\d+)/ct600(?:/(calculate|returns|preview|submit|companies-house))?$', path)
     if not m:
         return error_response(start_response, "Not found", status_code=404)
     company_id, action = int(m.group(1)), m.group(2)
@@ -769,6 +770,10 @@ def _ct600_routes(start_response, path, method, user, body):
         return error_response(start_response, "Method not allowed", status_code=405)
     if action == 'calculate':
         return success_response(start_response, data={'summary': ct600.summary(body), 'problems': ct600.check(body)})
+    if action == 'returns':
+        parts = ct600.split(body)
+        return success_response(start_response, data={'returns': [
+            {'data': one, 'summary': ct600.summary(one), 'problems': ct600.check(one)} for one in parts]})
     if action == 'preview':
         doc = str(body.get('doc') or 'computations')
         if doc == 'accounts':

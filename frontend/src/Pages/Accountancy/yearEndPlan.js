@@ -70,8 +70,12 @@ export function deadlines(periodEnd, today, firstAccounts = false, incDate = nul
   return { accounts, ct600, payTax, chPenalty, ctPenalty, taxLate: payTax && today > payTax }
 }
 
-/** Everything the guide works out from the answers. tax: Corporation Tax for the year from the server (pounds). */
-export function plan(a, pre = {}, tax = 0, today = iso(new Date())) {
+/**
+ * Everything the guide works out from the answers. tax: Corporation Tax for the year from the server (pounds).
+ * returns: the tax returns these accounts need, from the server: [{period_start, period_end, owed}]. Accounts for more
+ * than 12 months need two, and each one's tax has its own date.
+ */
+export function plan(a, pre = {}, tax = 0, today = iso(new Date()), returns = []) {
   const dormant = a.traded === 'no'
   const last = pre.last_year || null
   const lastBs = (last && last.balance_sheet) || {}
@@ -144,9 +148,13 @@ export function plan(a, pre = {}, tax = 0, today = iso(new Date())) {
   const gap = netAssets - expectedEquity
 
   const due = deadlines(pre.period_end, today, firstYear, pre.inc_date)
+  const payments = (returns.length > 1 ? returns.filter((r) => r.owed > 0) : taxStillOwed > 0 ? [{ period_end: pre.period_end, owed: taxStillOwed }] : []).map((r) => ({
+    ...r,
+    by: addMonths(r.period_end, 9, 1),
+  }))
   const stops = []
   const warnings = []
-  const bad = Object.entries({ ...a }).some(([k, v]) => /^(sales|other_income|cost_|equipment_cost|bank|customers_owe|director_owe|bills_unpaid|old_tax_owed|tax_paid|tax_paid_in_year|dividends|share_capital|prior_(fixed|current|creditors|sales|costs|tax)|losses_amount|associated_count)$/.test(k) && Number.isNaN(n(v)))
+  const bad = Object.entries({ ...a }).some(([k, v]) => /^(sales|other_income|cost_|equipment_cost|equipment_early|bank|customers_owe|director_owe|bills_unpaid|old_tax_owed|tax_paid|tax_paid_in_year|dividends|share_capital|prior_(fixed|current|creditors|sales|costs|tax)|losses_amount|associated_count)$/.test(k) && Number.isNaN(n(v)))
   if (bad) stops.push('Some amounts are not numbers. Type whole pounds, like 1250.')
   if (n(a.director_owes) > 0) {
     stops.push(
@@ -168,7 +176,7 @@ export function plan(a, pre = {}, tax = 0, today = iso(new Date())) {
   if (due) {
     if (due.chPenalty) warnings.push(`The accounts were due by ${due.accounts}. Companies House charges a late filing penalty of about £${due.chPenalty}.`)
     if (due.ctPenalty) warnings.push(`The tax return was due by ${due.ct600}. HMRC charges a late filing penalty of about £${due.ctPenalty}.`)
-    if (due.taxLate && taxStillOwed > 0) warnings.push(`The tax was due by ${due.payTax}. HMRC adds interest until it is paid.`)
+    for (const x of payments) if (x.by && today > x.by) warnings.push(`£${Math.round(x.owed).toLocaleString('en-GB')} of tax was due by ${x.by}. HMRC adds interest until it is paid.`)
   }
   if (n(a.old_tax_owed) > 0) warnings.push('Tax from an earlier year is still unpaid: pay it to HMRC to stop interest.')
 
@@ -216,6 +224,8 @@ export function plan(a, pre = {}, tax = 0, today = iso(new Date())) {
     losses_brought_forward: a.losses === 'yes' ? n(a.losses_amount) : 0,
     associated_companies: a.associated === 'yes' ? n(a.associated_count) : 0,
     tax_already_paid: taxPaid,
+    // two returns: the claim for equipment goes in the return for the time it was bought
+    capital_allowances_first: newEquipment ? n(a.equipment_early) : 0,
   }
   const ct = {
     company_name: pre.company_name,
@@ -229,6 +239,7 @@ export function plan(a, pre = {}, tax = 0, today = iso(new Date())) {
     declarant_name: director,
     declarant_status: 'Director',
     exports: dormant ? '' : a.exports || '',
+    trade_start: firstYear && a.trade_start > pre.period_start && a.trade_start <= pre.period_end ? a.trade_start : '',
     loan_to_participators: n(a.director_owes) > 0,
     accounts: { ...accountsCommon, pl, pl_prior: hasPrior && !dormant ? priorPl : {} },
     comp: dormant ? {} : comp,
@@ -262,6 +273,7 @@ export function plan(a, pre = {}, tax = 0, today = iso(new Date())) {
     openingEquity,
     dividends,
     due,
+    payments,
     stops,
     warnings,
     ch,
