@@ -442,6 +442,24 @@ const Accountancy = () => {
         )
       },
     }),
+    columnHelper.accessor("due_date", {
+      header: "Accounts due",
+      cell: ({ row }) => {
+        const { due_date: due, due_state: state } = row.original
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(due || "")) return <span className="text-sm text-muted-foreground">—</span>
+        return (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm">{due.split("-").reverse().join("/")}</span>
+            {state === "overdue" && (
+              <Badge className="bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300">Overdue</Badge>
+            )}
+            {state === "soon" && (
+              <Badge className="bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300">Due soon</Badge>
+            )}
+          </div>
+        )
+      },
+    }),
     columnHelper.accessor("period", {
       header: "Period",
       cell: ({ row }) => <span className="text-sm text-muted-foreground">{row.getValue("period") || "2024-2025"}</span>,

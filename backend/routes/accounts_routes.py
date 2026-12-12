@@ -208,6 +208,7 @@ def handle_accountancy_routes(environ, start_response, path, method, user, body,
             return error_response(start_response, "Access denied. Staff only.", status_code=403)
         rows = query_db("""
             SELECT c.id as company_id, c.name as company_name, c.company_number,
+                   c.status as company_status, c.accounts_next_due, c.accounts_made_up_to,
                    ca.id as filing_id, ca.period_start, ca.period_end, ca.accounts_type, ca.status,
                    ca.filed_at, ca.created_at
             FROM companies c
@@ -215,8 +216,9 @@ def handle_accountancy_routes(environ, start_response, path, method, user, body,
             ORDER BY c.name ASC;
         """)
 
+        due = _accounts_due(rows)
         accounts = []
-        for r in rows:
+        for at, r in enumerate(rows):
             period_str = "2024-2025"
             if r.get('period_start') and r.get('period_end'):
                 period_str = f"{str(r['period_start'])[:4]}-{str(r['period_end'])[:4]}"
@@ -243,9 +245,14 @@ def handle_accountancy_routes(environ, start_response, path, method, user, body,
                 "status": r.get('status') or "Draft",
                 "turnover": turnover_str,
                 "net_profit": net_profit_str,
-                "filed_at": r.get('filed_at')
+                "filed_at": r.get('filed_at'),
+                "due_date": due[at][0],
+                "due_state": due[at][1]
             })
 
+        # accounts that are late come first (the longest late on top), then those due in 60 days, then the rest by name
+        rank = {'overdue': 0, 'soon': 1}
+        accounts.sort(key=lambda a: (rank.get(a['due_state'], 2), a['due_date'] if a['due_state'] else ''))
         return success_response(start_response, data={"accounts": accounts})
 
     # ── 3. GET /api/admin/accountancy/hmrc ──────────────────────────────────
@@ -558,6 +565,35 @@ def _ch_filing_routes(start_response, path, method, user, body):
         return success_response(start_response, data={'submission': sub},
                                 message=sub.get('message') if sub else None)
     return error_response(start_response, "Not found", status_code=404)
+
+
+def _accounts_due(rows):
+    """[(due date, state)] for the Company Accounts rows; state: 'overdue', 'soon' (within 60 days) or ''. A company can
+    have several rows (one per period): only one carries the date, and none once the accounts that are due are filed."""
+    def day(v):
+        try:
+            return datetime.strptime(str(v or '')[:10], '%Y-%m-%d').date()
+        except ValueError:
+            return None
+
+    today = datetime.now().date()
+    out = [('', '')] * len(rows)
+    by_company = {}
+    for at, r in enumerate(rows):
+        by_company.setdefault(r['company_id'], []).append(at)
+    for ats in by_company.values():
+        r = rows[ats[0]]
+        due, made_up_to = day(r.get('accounts_next_due')), day(r.get('accounts_made_up_to'))
+        if not due or str(r.get('company_status') or '').strip().lower() in ('dissolved', 'closed', 'converted-closed', 'removed'):
+            continue
+        filed = [a for a in ats if rows[a].get('status') in ('Filed', 'Submitted')]
+        if any(not made_up_to or not day(rows[a].get('period_end')) or day(rows[a]['period_end']) >= made_up_to
+               for a in filed):
+            continue  # already filed here: Companies House shows the next date after its next update
+        row = max(ats, key=lambda a: (a not in filed, str(rows[a].get('period_end') or '')))
+        state = 'overdue' if due < today else 'soon' if due <= today + timedelta(days=60) else ''
+        out[row] = (due.isoformat(), state)
+    return out
 
 
 def _bank_rules(start_response, company_id, method, user, body):
