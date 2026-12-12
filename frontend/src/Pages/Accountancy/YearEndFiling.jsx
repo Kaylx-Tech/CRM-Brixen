@@ -308,6 +308,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
       case 'bank':
         return (
           <BankStatements
+            companyName={pre.company_name}
             periodStart={pre.period_start}
             periodEnd={pre.period_end}
             state={bankState}

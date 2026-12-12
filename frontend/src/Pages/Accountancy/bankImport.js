@@ -211,7 +211,6 @@ const RULES = [
   [/^converted |balance cashback|moved .* (to|from) |between (your|own) accounts|internal transfer/i, 'transfer'],
   [/hmrc|hm revenue|cumbernauld|shipley/i, 'hmrc'],
   [/companies ?house/i, 'cost_professional'],
-  [/cashback|fee refund|wise charges|^wise$|stripe|sumup|square|zettle|paypal fee|bank charge|monthly fee|account fee/i, 'cost_bank'],
   [/google ads|google \*ads|facebk|facebook|meta ads|reddit|linkedin ads|tiktok|bing ads|twitter ads|x corp/i, 'cost_marketing'],
   [/payoneer|upwork|fiverr|deel|toptal|freelancer|contra\b/i, 'cost_freelancers'],
   [/salary|payroll|wages|nest pensions/i, 'cost_staff'],
@@ -219,12 +218,15 @@ const RULES = [
   [/vodafone|\bee\b|\bo2\b|three\.co|bt group|virgin media|sky uk|vyke|giffgaff|regus|wework|rent/i, 'cost_office'],
   [/uber(?! eats)|bolt\.eu|trainline|tfl|ryanair|easyjet|british airways|emirates|booking\.com|airbnb|national rail|petrol|esso|shell /i, 'cost_travel'],
   [/accountan|solicitor|legal|information commissioner|\bico\b/i, 'cost_professional'],
+  [/cashback|fee refund|wise charges|^wise$|stripe|sumup|square|zettle|paypal fee|bank charge|monthly fee|account fee/i, 'cost_bank'],
 ]
 
 /** A first guess for a group of lines (the team confirms or changes it). */
 export function guess(key, lines) {
   const text = `${key} ${lines.map((l) => `${l.description} ${l.reference}`).join(' ')}`
   const total = lines.reduce((s, l) => s + l.amount, 0)
+  // the bank's own fees: decided by the payee alone (their lines repeat the reference of the payment they belong to)
+  if (total < 0 && /^(wise|wise charges.*|monzo|starling|revolut|tide|bank charges?|service charges?|account fee|monthly fee)$/.test(key)) return { category: 'cost_bank', sure: true }
   for (const [re, cat] of total > 0 ? IN_RULES : RULES) if (re.test(text)) return { category: cat, sure: true }
   if (lines.every((l) => l.amount > 0)) return { category: /interest/i.test(text) ? 'other_income' : 'sales', sure: false }
   if (total === 0) return { category: 'transfer', sure: false }

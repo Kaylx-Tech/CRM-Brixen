@@ -1,9 +1,10 @@
 import { useMemo } from 'react'
-import { IconPrinter } from '@tabler/icons-react'
+import { IconDownload, IconPrinter } from '@tabler/icons-react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { COST_GROUPS } from './yearEndPlan'
-import { analyse, categorySummary } from './bankImport'
+import { analyse } from './bankImport'
+import { downloadQuerySheet, querySheetRows } from './querySheet'
 
 /**
  * Year-end filing › the bookkeeping report: what the answers (and the bank statements) add up to, in plain words,
@@ -63,19 +64,14 @@ function Table({ rows }) {
   )
 }
 
-function printReport({ company, pre, a, s, cats, dormant }) {
+function printReport({ company, pre, a, s, sheet, dormant }) {
   const table = (rows) =>
     `<table>${rows.map(([l, v, k]) => `<tr class="${k || ''}"><td>${esc(l)}</td><td class="n">${esc(money(v))}</td></tr>`).join('')}</table>`
-  const bank = cats.length
-    ? `<h2>Bank payments by category</h2>${cats
-        .map(
-          (c) =>
-            `<h3>${esc(c.label)} <span class="n">${esc(money(c.total))}</span></h3><table>${c.items
-              .map((g) => `<tr><td>${esc(g.display)} (${g.lines.length})</td><td class="n">${esc(`${g.currency} ${g.total.toFixed(2)}`)}</td></tr>`)
-              .join('')}</table>`,
-        )
-        .join('')}`
-    : ''
+  const side = (title, list) =>
+    `<h3>${esc(title)}</h3><table><tr class="total"><td>Description</td><td class="n">Amount</td><td>Analysis</td><td>Bank</td></tr>${list
+      .map((r) => `<tr><td>${esc(r.description)}</td><td class="n">${esc(r.amount.toFixed(2))}</td><td>${esc(r.analysis)}</td><td>${esc(r.currency)}</td></tr>`)
+      .join('')}</table>`
+  const bank = sheet ? `<h2>Query sheet</h2>${side('Payments', sheet.payments)}${side('Receipts', sheet.receipts)}` : ''
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Bookkeeping report · ${esc(company)}</title><style>
     body{font:14px/1.45 system-ui,sans-serif;max-width:760px;margin:32px auto;padding:0 16px;color:#111}h1{font-size:22px;margin:0}
     h2{font-size:16px;margin:28px 0 8px}h3{font-size:14px;margin:16px 0 4px;display:flex;justify-content:space-between}
@@ -95,11 +91,12 @@ function printReport({ company, pre, a, s, cats, dormant }) {
 
 export default function BookkeepingReport({ company, pre, a, p, dormant, bankState, bankInfo, stops, approved, onApprove }) {
   const s = sections(p, bankInfo, dormant)
-  const cats = useMemo(() => {
-    if (!bankState?.files?.length) return []
+  const sheet = useMemo(() => {
+    if (!bankState?.files?.length) return null
     const r = analyse(bankState.files, pre.period_start, pre.period_end, bankState.rules)
-    return categorySummary(r.groups, bankState.choices || {}, bankState.rates || {})
+    return querySheetRows(r.groups, bankState.choices || {})
   }, [bankState, pre.period_start, pre.period_end])
+  const period = `${longDate(pre.period_start)} to ${longDate(pre.period_end)}`
 
   return (
     <div className="space-y-5">
@@ -110,7 +107,7 @@ export default function BookkeepingReport({ company, pre, a, p, dormant, bankSta
             {longDate(pre.period_start)} to {longDate(pre.period_end)}. Read it through: if anything looks wrong, go Back and change the answer.
           </p>
         </div>
-        <Button type="button" variant="outline" onClick={() => printReport({ company, pre, a, s, cats, dormant })}>
+        <Button type="button" variant="outline" onClick={() => printReport({ company, pre, a, s, sheet, dormant })}>
           <IconPrinter className="size-4" /> Print or save as PDF
         </Button>
       </div>
@@ -132,31 +129,42 @@ export default function BookkeepingReport({ company, pre, a, p, dormant, bankSta
         <Table rows={s.director} />
       </div>
 
-      {cats.length > 0 && (
+      {sheet && (
         <div className="space-y-2">
-          <p className="text-sm font-medium">Bank payments by category</p>
-          <div className="divide-y rounded-xl border text-sm">
-            {cats.map((c) => (
-              <details key={c.key} className="px-3 py-2">
-                <summary className="flex cursor-pointer justify-between gap-3">
-                  <span>
-                    {c.label} <span className="text-muted-foreground">({c.items.reduce((x, g) => x + g.lines.length, 0)})</span>
-                  </span>
-                  <span className="tabular-nums">{money(c.total)}</span>
-                </summary>
-                <div className="mt-2 space-y-1 pl-3 text-xs text-muted-foreground">
-                  {c.items.map((g) => (
-                    <div key={g.key} className="flex justify-between gap-3">
-                      <span className="truncate">
-                        {g.display} ({g.lines.length})
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm font-medium">Query sheet: bank payments and receipts</p>
+            <Button type="button" size="sm" variant="outline" onClick={() => downloadQuerySheet(company, period, sheet)}>
+              <IconDownload className="size-4" /> Download (Excel)
+            </Button>
+          </div>
+          <div className="grid gap-3 lg:grid-cols-2">
+            {[
+              ['Payments', sheet.payments],
+              ['Receipts', sheet.receipts],
+            ].map(([title, list]) => (
+              <div key={title} className="overflow-hidden rounded-xl border text-sm">
+                <div className="grid grid-cols-[1fr_6.5rem_9rem] gap-2 bg-muted/50 px-3 py-2 text-xs font-medium">
+                  <span>{title}</span>
+                  <span className="text-right">Amount</span>
+                  <span>Analysis</span>
+                </div>
+                <div className="max-h-72 divide-y overflow-y-auto">
+                  {list.map((r) => (
+                    <div key={r.key} className="grid grid-cols-[1fr_6.5rem_9rem] gap-2 px-3 py-1.5">
+                      <span className="truncate" title={r.description}>
+                        {r.description}
                       </span>
-                      <span className="tabular-nums">
-                        {g.currency} {g.total.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      <span className="text-right tabular-nums">
+                        {r.amount < 0 ? '−' : ''}
+                        {r.currency === 'GBP' ? '£' : `${r.currency} `}
+                        {Math.abs(r.amount).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </span>
+                      <span className="truncate text-muted-foreground">{r.analysis || '—'}</span>
                     </div>
                   ))}
+                  {!list.length && <p className="px-3 py-2 text-muted-foreground">None</p>}
                 </div>
-              </details>
+              </div>
             ))}
           </div>
         </div>

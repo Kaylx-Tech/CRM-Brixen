@@ -1,10 +1,11 @@
 import { useMemo, useRef, useState } from 'react'
-import { IconAlertTriangle, IconFileSpreadsheet, IconLoader2, IconUpload, IconX } from '@tabler/icons-react'
+import { IconAlertTriangle, IconDownload, IconFileSpreadsheet, IconLoader2, IconUpload, IconX } from '@tabler/icons-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Checkbox } from '@/components/ui/checkbox'
 import { CATEGORIES, IN_ANSWERS, OUT_ANSWERS, analyse, readStatement, totalsFrom } from './bankImport'
+import { downloadQuerySheet, querySheetRows } from './querySheet'
 
 /**
  * Year-end filing › "Upload bank statements": the files are read in the browser (bankImport.js), the year's lines are
@@ -15,7 +16,7 @@ import { CATEGORIES, IN_ANSWERS, OUT_ANSWERS, analyse, readStatement, totalsFrom
 const fmt = (v, cur) => `${cur === 'GBP' ? '£' : `${cur} `}${Math.abs(v).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const longDate = (v) => (v ? new Date(`${v}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '?')
 
-export default function BankStatements({ periodStart, periodEnd, state, setState, onApply, onSkip, checkOnly }) {
+export default function BankStatements({ companyName, periodStart, periodEnd, state, setState, onApply, onSkip, checkOnly }) {
   const { files = [], choices = {}, rates = {}, rules = {} } = state
   const [reading, setReading] = useState(false)
   const [onlyCheck, setOnlyCheck] = useState(false)
@@ -185,6 +186,16 @@ export default function BankStatements({ periodStart, periodEnd, state, setState
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-sm font-medium">What is each one? ({result.groups.length})</p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="ml-auto"
+                title="The payments and receipts with our guesses, in the query sheet layout, to send to the client"
+                onClick={() => downloadQuerySheet(companyName, `${longDate(periodStart)} to ${longDate(periodEnd)}`, querySheetRows(result.groups, choices))}
+              >
+                <IconDownload className="size-4" /> Query sheet
+              </Button>
               <label className="flex items-center gap-2 text-sm">
                 <Checkbox checked={onlyCheck} onCheckedChange={(v) => setOnlyCheck(!!v)} /> Only the ones to check
               </label>
