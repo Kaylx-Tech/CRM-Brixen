@@ -45,7 +45,8 @@ FIXED_PROFILE = {
     'registered_office_address': {
         'address_line_1': '71-75 Shelton Street', 'locality': 'London', 'postal_code': 'WC2H 9JQ',
         'country': 'United Kingdom'},
-    'accounts': {'next_due': '2027-09-30', 'overdue': False},
+    'accounts': {'next_due': '2027-09-30', 'overdue': False, 'next_made_up_to': '2026-12-31',
+                 'last_accounts': {'made_up_to': '2025-12-31'}},
     'confirmation_statement': {'next_due': '2027-06-01', 'overdue': False},
 }
 
@@ -69,13 +70,15 @@ class RefreshClearsAttentionTests(unittest.TestCase):
         self.assertIn('reg_office', saved['sql'])
         params = saved['params']
         office = params[2]
-        attention = json.loads(params[7])
+        attention = json.loads(params[11])
         self.assertIn('Shelton Street', office)
         self.assertEqual(attention, [])
+        # the year the next accounts are for, used by File accounts
+        self.assertEqual(params[6:9], ('2026-01-01', '2026-12-31', '2025-12-31'))
         # What the portal shows after the refresh: nothing needs attention
-        after = {**company, 'reg_office': office, 'ch_attention_json': params[7],
-                 'accounts_next_due': params[3], 'accounts_overdue': params[4],
-                 'confirmation_next_due': params[5], 'confirmation_overdue': params[6]}
+        after = {**company, 'reg_office': office, 'ch_attention_json': params[11],
+                 'accounts_next_due': params[4], 'accounts_overdue': params[5],
+                 'confirmation_next_due': params[9], 'confirmation_overdue': params[10]}
         self.assertEqual(company_attention_issues(after), [])
 
 

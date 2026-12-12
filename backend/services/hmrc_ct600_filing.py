@@ -1111,12 +1111,33 @@ def latest_by_company():
     return {r['company_id']: _row_out(r) for r in rows}
 
 
+def _ask_companies_house(company_id):
+    """Save the company's latest Companies House profile, so the year to file is the one it expects now. True when it
+    answered; without an answer the dates saved before are used."""
+    from services.ch_refresh import apply_profile
+    from services.companies_house_service import fetch_company_profile
+    row = query_db("SELECT company_number FROM companies WHERE id = ?;", (company_id,), one=True)
+    number = str((row or {}).get('company_number') or '').strip().upper()
+    if len(number) < 6 or number.startswith('REG-'):
+        return False
+    try:
+        profile = fetch_company_profile(number)
+        if not (profile.get('success') and profile.get('data')):
+            return False
+        apply_profile(company_id, profile['data'])
+        return True
+    except Exception as exc:
+        print(f"[Year end] Companies House dates for {number}: {exc}")
+        return False
+
+
 def year_end_prefill(company_id):
     """Starting values for the guided year-end filing (Companies House accounts and the CT600 together): the company,
     the period to file (the next one Companies House expects, else the year after the last filing), last year's
     figures from the last filing for the period before, and whether both filing accounts are set up."""
     ensure_schema()
     chf.ensure_schema()
+    _ask_companies_house(company_id)
     company = query_db("""
         SELECT id, name, company_number, utr_number, director, authentication_code, inc_date, accounts_period_start,
                accounts_made_up_to, accounts_next_due FROM companies WHERE id = ?;""", (company_id,), one=True)
@@ -1128,6 +1149,7 @@ def year_end_prefill(company_id):
         return str(v or '')[:10] or None
 
     start, end = iso(company.get('accounts_period_start')), iso(company.get('accounts_made_up_to'))
+    from_record = bool(start and end)  # the year Companies House expects next
     ch_settings, ct_settings = chf.settings(), settings()
     # once filing is live, earlier test filings (often with made-up figures) are not last year's accounts
     ch_only = 'AND gateway_test = 0 ' if ch_settings.get('live') else ''
@@ -1169,6 +1191,8 @@ def year_end_prefill(company_id):
         'inc_date': iso(company.get('inc_date')),
         'period_start': start,
         'period_end': end,
+        'dates_from_ch': from_record,
+        'dates_from_last': bool(not from_record and start and end),
         'accounts_next_due': iso(company.get('accounts_next_due')),
         'last_year': last_year,
         'principal_activity': saved_ct.get('principal_activity') or '',

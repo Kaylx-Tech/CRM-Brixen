@@ -71,7 +71,7 @@ function Amount({ label, hint, value, onChange, autoFocus }) {
 
 function TextField({ label, hint, value, onChange, type = 'text', placeholder }) {
   return (
-    <div className="grid gap-1.5">
+    <div className="grid content-start gap-1.5">
       <Label className="text-sm">{label}</Label>
       <Input type={type} value={value ?? ''} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
       {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
@@ -382,6 +382,13 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
             <div className="grid gap-3 sm:grid-cols-2">
               <TextField label="Financial year starts" type="date" value={pre.period_start} onChange={setPeriod('period_start')} />
               <TextField label="Financial year ends" type="date" value={pre.period_end} onChange={setPeriod('period_end')} hint="Companies House shows this as the “accounts made up to” date." />
+              <p className="text-sm text-muted-foreground sm:col-span-2">
+                {pre.dates_from_ch
+                  ? 'These dates are from the company’s Companies House record. Change them only if they are wrong.'
+                  : pre.dates_from_last
+                    ? 'These dates follow the last accounts filed from here. Check them with Companies House.'
+                    : 'Companies House gave no dates for this company. Check the company number, or type the dates here.'}
+              </p>
               {!manual && <TextField
                 label="Corporation Tax UTR"
                 value={a.utr}

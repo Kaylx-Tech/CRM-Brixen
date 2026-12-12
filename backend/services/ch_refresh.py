@@ -14,6 +14,7 @@ change Companies House publishes reaches the companies at once, and this polling
 Opening the Companies page also checks a few at once, and "Check Now" refreshes one company, or every company
 needing attention, straight away.
 """
+import datetime
 import json
 import threading
 import time
@@ -66,6 +67,25 @@ DUE_SQL = (f"SELECT * FROM ({DUE_SQL_BASE}) ORDER BY (ch_checked_at IS NULL) DES
 OVERDUE_DUE_SQL = f"SELECT * FROM ({DUE_SQL_BASE}) WHERE overdue = 1 ORDER BY ch_checked_at ASC LIMIT ?;"
 
 
+def accounts_period(d):
+    """(start, end, last made up to) of the accounts Companies House expects next, from a company profile. When it
+    gives no start date: the day after the last accounts, or the day the company was set up for its first accounts."""
+    accounts = d.get('accounts') or {}
+    following, last = accounts.get('next_accounts') or {}, accounts.get('last_accounts') or {}
+    end = str(following.get('period_end_on') or accounts.get('next_made_up_to') or '')[:10] or None
+    last_end = str(last.get('made_up_to') or last.get('period_end_on') or '')[:10] or None
+    start = str(following.get('period_start_on') or '')[:10] or None
+    if end and not start:
+        if last_end:
+            try:
+                start = (datetime.date.fromisoformat(last_end) + datetime.timedelta(days=1)).isoformat()
+            except ValueError:
+                pass
+        else:
+            start = str(d.get('date_of_creation') or '')[:10] or None
+    return start, end, last_end
+
+
 def apply_profile(company_id, d):
     """Save a Companies House company profile (from the REST API or the stream) on one company."""
     from services.ch_attention import issues_from_profile, office_text_from_profile
@@ -75,12 +95,14 @@ def apply_profile(company_id, d):
     # The registered office too: attention also reads the stored address (the Cardiff default address), so an
     # address changed at Companies House must replace the old one here or the warning never clears
     office = office_text_from_profile(d) or None
+    period_start, period_end, last_made_up_to = accounts_period(d)
     sic = ', '.join(str(c) for c in d.get('sic_codes') or [] if c) or None  # the business activity codes
     execute_db("""
         UPDATE companies
         SET status = ?, inc_date = COALESCE(?, inc_date), reg_office = COALESCE(?, reg_office),
             sic_codes = COALESCE(?, sic_codes),
             accounts_next_due = ?, accounts_overdue = ?,
+            accounts_period_start = ?, accounts_made_up_to = ?, accounts_last_made_up_to = ?,
             confirmation_next_due = ?, confirmation_overdue = ?,
             ch_attention_json = ?, ch_checked_at = datetime('now')
         WHERE id = ?;
@@ -88,6 +110,7 @@ def apply_profile(company_id, d):
           d.get('date_of_creation'), office, sic,
           accounts.get('next_due') or (accounts.get('next_accounts') or {}).get('due_on'),
           1 if accounts.get('overdue') else 0,
+          period_start, period_end, last_made_up_to,
           confirmation.get('next_due'), 1 if confirmation.get('overdue') else 0,
           json.dumps(issues_from_profile(d)), company_id))
 
