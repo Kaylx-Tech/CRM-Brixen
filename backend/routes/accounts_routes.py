@@ -234,18 +234,6 @@ def handle_accountancy_routes(environ, start_response, path, method, user, body,
             if r.get('period_start') and r.get('period_end'):
                 period_str = f"{str(r['period_start'])[:4]}-{str(r['period_end'])[:4]}"
 
-            # Check if there are real book entries
-            entries = query_db("SELECT amount FROM company_book_entries WHERE company_id = ?;", (r['company_id'],))
-            if entries:
-                income = sum(float(e['amount']) for e in entries if float(e['amount']) > 0)
-                expense = sum(abs(float(e['amount'])) for e in entries if float(e['amount']) < 0)
-                profit = income - expense
-                turnover_str = f"£{income:,.2f}"
-                net_profit_str = f"£{profit:,.2f}"
-            else:
-                turnover_str = "£0.00"
-                net_profit_str = "£0.00"
-
             accounts.append({
                 "id": r['filing_id'] or r['company_id'],
                 "company_id": r['company_id'],
@@ -254,8 +242,6 @@ def handle_accountancy_routes(environ, start_response, path, method, user, body,
                 "period": period_str,
                 "type": r.get('accounts_type') or "Micro-entity Balance Sheet",
                 "status": r.get('status') or "Draft",
-                "turnover": turnover_str,
-                "net_profit": net_profit_str,
                 "filed_at": r.get('filed_at'),
                 "due_date": due[at][0],
                 "due_state": due[at][1],

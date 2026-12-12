@@ -19,51 +19,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table"
-import { toast } from "sonner"
-import { toastUndoableDelete, toastProcessing, toastDone, toastFail } from "@/lib/toastActions"
+import { toastProcessing, toastDone, toastFail } from "@/lib/toastActions"
 import { apiRequest } from "@/lib/api"
-import { IconFileCheck, IconLoader2, IconTrash, IconUpload } from "@tabler/icons-react"
-import { useFormErrors } from "@/lib/validation"
-import { FieldMessage, RequiredMark, invalidProps } from "@/components/FormField"
-
-const BOOK_ENTRY_SCHEMA = {
-  entry_date: { label: "Date", required: true, type: "date" },
-  description: { label: "Description", required: true, maxLength: 200 },
-  amount: { label: "Amount", required: true, type: "amount", min: 0.01 },
-}
+import { IconFileCheck, IconLoader2, IconUpload } from "@tabler/icons-react"
 
 const IDENTITY_STATUSES = ["Not started", "In progress", "Verified", "Failed"]
 const PSC_STATUSES = ["Not started", "In progress", "Verified", "Update required"]
-const BOOK_CATEGORIES = [
-  "Turnover",
-  "Other income",
-  "Cost of sales",
-  "Staff costs",
-  "Other operating charges",
-  "Tax",
-  "Dividends / drawings",
-  "Bank charges",
-  "Director loan",
-  "VAT",
-  "Other",
-]
-const OUTFLOW_CATEGORIES = new Set([
-  "Cost of sales",
-  "Staff costs",
-  "Other operating charges",
-  "Tax",
-  "Dividends / drawings",
-  "Bank charges",
-  "VAT",
-])
 
 function formatUkDate(value) {
   const s = String(value || "").trim().slice(0, 10)
@@ -72,15 +33,6 @@ function formatUkDate(value) {
   if (m) return `${m[3]}/${m[2]}/${m[1]}`
   if (/^\d{2}\/\d{2}\/\d{2,4}$/.test(s)) return s
   return s
-}
-
-function formatGbp(amount) {
-  const n = Number(amount || 0)
-  const sign = n < 0 ? "-" : ""
-  return `${sign}£${Math.abs(n).toLocaleString("en-GB", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`
 }
 
 function unwrapPayload(res) {
@@ -120,13 +72,6 @@ const ViewAccount = ({ isOpen, onClose, company, onProceedToFile }) => {
   const [savingChecks, setSavingChecks] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [uploadStatus, setUploadStatus] = useState("")
-  const [entryDate, setEntryDate] = useState(() => new Date().toISOString().slice(0, 10))
-  const entryErrors = useFormErrors(BOOK_ENTRY_SCHEMA, { prefix: "book-" })
-  const [entryDesc, setEntryDesc] = useState("")
-  const [entryCategory, setEntryCategory] = useState("Turnover")
-  const [entryAmount, setEntryAmount] = useState("")
-  const [entryDirection, setEntryDirection] = useState("in")
-  const [savingEntry, setSavingEntry] = useState(false)
 
   const periodEnd = useMemo(() => {
     const raw =
@@ -168,7 +113,7 @@ const ViewAccount = ({ isOpen, onClose, company, onProceedToFile }) => {
         })
         if (!res2.ok) {
           setWorkspace(null)
-          setError(res2.reason || res.reason || "Unable to load the cash book.")
+          setError(res2.reason || res.reason || "Unable to load this company.")
           return
         }
         applyWorkspace(unwrapPayload(res2))
@@ -177,7 +122,7 @@ const ViewAccount = ({ isOpen, onClose, company, onProceedToFile }) => {
       applyWorkspace(unwrapPayload(res))
     } catch (err) {
       setWorkspace(null)
-      setError(err?.message || "Unable to load the cash book.")
+      setError(err?.message || "Unable to load this company.")
     } finally {
       setIsLoading(false)
     }
@@ -189,8 +134,6 @@ const ViewAccount = ({ isOpen, onClose, company, onProceedToFile }) => {
 
   const readiness = workspace?.readiness || {}
   const statements = Array.isArray(workspace?.statements) ? workspace.statements : []
-  const entries = Array.isArray(workspace?.entries) ? workspace.entries : []
-  const totals = workspace?.totals || {}
   const wsCompany = workspace?.company || {}
 
   const title =
@@ -339,66 +282,6 @@ const ViewAccount = ({ isOpen, onClose, company, onProceedToFile }) => {
     }
   }
 
-  const handleAddEntry = async (event) => {
-    event.preventDefault()
-    if (!entryErrors.check({ entry_date: entryDate, description: entryDesc, amount: entryAmount })) return
-    setSavingEntry(true)
-    const toastId = toastProcessing("Saving cash book line…")
-    try {
-      const res = await apiRequest(`/admin/accountancy/${companyId}/books`, {
-        method: "POST",
-        body: JSON.stringify({
-          description: entryDesc.trim(),
-          amount: entryAmount,
-          category: entryCategory,
-          direction: entryDirection,
-          entry_date: entryDate,
-          period_end: periodEnd || undefined,
-        }),
-        label: "Cash book entry",
-        silent: true,
-      })
-      if (!res.ok) {
-        entryErrors.fromResponse(res)
-        toastFail(toastId, res.reason || "Failed to add line")
-        return
-      }
-      toastDone(toastId, "Cash book line entry recorded.")
-      setEntryDesc("")
-      setEntryAmount("")
-      await fetchBooks()
-    } finally {
-      setSavingEntry(false)
-    }
-  }
-
-  const handleDeleteEntry = (id) => {
-    const snapshot = workspace
-    setWorkspace((prev) =>
-      prev
-        ? { ...prev, entries: (prev.entries || []).filter((e) => e.id !== id) }
-        : prev,
-    )
-
-    toastUndoableDelete({
-      message: "Entry removed from cash book",
-      description: "Undo available for a few seconds",
-      onUndo: () => setWorkspace(snapshot),
-      onCommit: async () => {
-        const res = await apiRequest(`/admin/accountancy/${companyId}/books/${id}`, {
-          method: "DELETE",
-          label: "Remove entry",
-          silent: true,
-        })
-        if (!res.ok) throw new Error(res.reason || "Failed to remove entry")
-      },
-    })
-  }
-
-  const categoryOptions = workspace?.book_categories?.length
-    ? workspace.book_categories
-    : BOOK_CATEGORIES
-
   if (!company && !isOpen) return null
 
   return (
@@ -496,7 +379,7 @@ const ViewAccount = ({ isOpen, onClose, company, onProceedToFile }) => {
                   <div>
                     <h4 className="text-sm font-bold">Bank Statements</h4>
                     <p className="text-sm text-muted-foreground mt-0.5">
-                      Upload the period statements, then post each line into the cash book.
+                      Keep the statements for this period here. To turn them into accounts, use "Year-end filing (guided)" in the company’s ⋮ menu on Filing status.
                     </p>
                   </div>
 
@@ -543,175 +426,6 @@ const ViewAccount = ({ isOpen, onClose, company, onProceedToFile }) => {
                       </Button>
                     </div>
                   </form>
-                </section>
-
-                {/* Cash book */}
-                <section className="space-y-3">
-                  <div>
-                    <h4 className="text-sm font-bold">Cash Book</h4>
-                    <p className="text-sm text-muted-foreground mt-0.5">
-                      FRS 105 headings for micro-entity accounts. Receipts are positive; costs and drawings are payments out.
-                    </p>
-                  </div>
-
-                  <form onSubmit={handleAddEntry} noValidate className="space-y-4 rounded-xl border bg-card p-4">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div className="space-y-2">
-                        <Label htmlFor="book-entry_date" className="text-sm font-semibold">Date <RequiredMark /></Label>
-                        <Input id="book-entry_date"
-                          {...invalidProps(entryErrors.errors, 'entry_date', 'book-')}
-                          type="date"
-                          value={entryDate}
-                          onChange={(e) => setEntryDate(e.target.value)}
-                          className="w-full text-sm"
-                        />
-                        <FieldMessage id="book-entry_date-error" message={entryErrors.errors.entry_date} />
-                      </div>
-                      <div className="space-y-2">
-                        <Label className="text-sm font-semibold">Heading</Label>
-                        <Select
-                          value={entryCategory}
-                          onValueChange={(val) => {
-                            setEntryCategory(val)
-                            setEntryDirection(OUTFLOW_CATEGORIES.has(val) ? "out" : "in")
-                          }}
-                        >
-                          <SelectTrigger className="w-full text-sm">
-                            <SelectValue placeholder="Select heading" />
-                          </SelectTrigger>
-                          <SelectContent className="max-h-60 w-(--anchor-width) overflow-hidden p-0">
-                            <ScrollArea className="h-60 w-full p-1">
-                              <SelectGroup>
-                                {categoryOptions.map((c) => (
-                                  <SelectItem key={c} value={c}>{c}</SelectItem>
-                                ))}
-                              </SelectGroup>
-                            </ScrollArea>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    </div>
-
-                    <div className="space-y-2">
-                      <Label htmlFor="book-description" className="text-sm font-semibold">Description <RequiredMark /></Label>
-                      <Input id="book-description"
-                        {...invalidProps(entryErrors.errors, 'description', 'book-')}
-                        value={entryDesc}
-                        onChange={(e) => setEntryDesc(e.target.value)}
-                        placeholder="Statement narrative"
-                        maxLength={200}
-                        className="w-full text-sm"
-                      />
-                      <FieldMessage id="book-description-error" message={entryErrors.errors.description} />
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div className="space-y-2">
-                        <Label htmlFor="book-amount" className="text-sm font-semibold">Amount (£) <RequiredMark /></Label>
-                        <Input id="book-amount"
-                          {...invalidProps(entryErrors.errors, 'amount', 'book-')}
-                          type="number"
-                          step="0.01"
-                          min="0.01"
-                          value={entryAmount}
-                          onChange={(e) => setEntryAmount(e.target.value)}
-                          placeholder="0.00"
-                          className="w-full text-sm"
-                        />
-                        <FieldMessage id="book-amount-error" message={entryErrors.errors.amount} />
-                      </div>
-                      <div className="space-y-2">
-                        <Label className="text-sm font-semibold">Direction</Label>
-                        <Select value={entryDirection} onValueChange={setEntryDirection}>
-                          <SelectTrigger className="w-full text-sm">
-                            <SelectValue placeholder="In / Out" />
-                          </SelectTrigger>
-                          <SelectContent className="overflow-hidden p-0">
-                            <SelectGroup className="p-1">
-                              <SelectItem value="in">In (Receipt)</SelectItem>
-                              <SelectItem value="out">Out (Payment)</SelectItem>
-                            </SelectGroup>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    </div>
-
-                    <div className="flex justify-end pt-1">
-                      <Button type="submit" size="sm" className="w-full sm:w-auto" disabled={savingEntry}>
-                        {savingEntry ? <IconLoader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : null}
-                        Add line
-                      </Button>
-                    </div>
-                  </form>
-
-                  <div className="flex flex-wrap gap-1.5">
-                    <span className="rounded-full border bg-muted/40 px-2.5 py-1 text-[11px] font-medium">
-                      In {formatGbp(totals.inflows)}
-                    </span>
-                    <span className="rounded-full border bg-muted/40 px-2.5 py-1 text-[11px] font-medium">
-                      Out {formatGbp(totals.outflows)}
-                    </span>
-                    <span className="rounded-full border border-primary/30 bg-primary/10 px-2.5 py-1 text-[11px] font-semibold text-primary">
-                      Net {formatGbp(totals.net)}
-                    </span>
-                    {(totals.by_category || []).map((item) => (
-                      <span key={item.category} className="rounded-full border bg-card px-2.5 py-1 text-[11px]">
-                        {item.category} {formatGbp(item.amount)}
-                      </span>
-                    ))}
-                  </div>
-
-                  <div className="rounded-lg border overflow-hidden">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead className="text-sm">Date</TableHead>
-                          <TableHead className="text-sm">Description</TableHead>
-                          <TableHead className="text-sm">Heading</TableHead>
-                          <TableHead className="text-sm">Amount</TableHead>
-                          <TableHead className="text-sm">Source</TableHead>
-                          <TableHead className="text-sm w-10" />
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {entries.length ? (
-                          entries.map((entry) => {
-                            const amount = Number(entry.amount || 0)
-                            return (
-                              <TableRow key={entry.id}>
-                                <TableCell className="text-sm">{formatUkDate(entry.entry_date)}</TableCell>
-                                <TableCell className="text-sm font-medium">{entry.description || entry.desc || ""}</TableCell>
-                                <TableCell className="text-sm">{entry.category || "Other"}</TableCell>
-                                <TableCell className={`text-sm font-semibold ${amount >= 0 ? "text-emerald-600" : "text-rose-600"}`}>
-                                  {formatGbp(amount)}
-                                </TableCell>
-                                <TableCell className="text-sm text-muted-foreground">
-                                  {entry.source === "bank_statement" ? "Statement" : "Manual"}
-                                </TableCell>
-                                <TableCell>
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon"
-                                    className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                                    onClick={() => handleDeleteEntry(entry.id)}
-                                  >
-                                    <IconTrash className="h-3.5 w-3.5" />
-                                  </Button>
-                                </TableCell>
-                              </TableRow>
-                            )
-                          })
-                        ) : (
-                          <TableRow>
-                            <TableCell colSpan={6} className="h-20 text-center text-sm text-muted-foreground">
-                              No cash book lines yet. Post each bank statement line here.
-                            </TableCell>
-                          </TableRow>
-                        )}
-                      </TableBody>
-                    </Table>
-                  </div>
                 </section>
               </>
             )}

@@ -351,7 +351,7 @@ const Accountancy = () => {
                     setIsBooksModalOpen(true)
                   }}
                 >
-                  View Books
+                  Checks & Statements
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onClick={() => {
@@ -469,14 +469,6 @@ const Accountancy = () => {
       header: "Period",
       cell: ({ row }) => <span className="text-sm text-muted-foreground">{row.getValue("period") || "2024-2025"}</span>,
     }),
-    columnHelper.accessor("turnover", {
-      header: "Turnover",
-      cell: ({ row }) => <span className="text-sm font-semibold text-foreground">{row.getValue("turnover") || "£0.00"}</span>,
-    }),
-    columnHelper.accessor("net_profit", {
-      header: "Net Profit",
-      cell: ({ row }) => <span className="text-sm font-bold text-emerald-600">{row.getValue("net_profit") || "£0.00"}</span>,
-    }),
     columnHelper.accessor("status", {
       header: "Status",
       cell: ({ row }) => {
@@ -511,7 +503,7 @@ const Accountancy = () => {
                 setIsBooksModalOpen(true)
               }}
             >
-              View Statement & Books
+              Checks & Statements
             </Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -528,7 +520,7 @@ const Accountancy = () => {
                       setIsBooksModalOpen(true)
                     }}
                   >
-                    View Books
+                    Checks & Statements
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     onClick={() => {
@@ -684,7 +676,7 @@ const Accountancy = () => {
                       setIsBooksModalOpen(true)
                     }}
                   >
-                    View Books
+                    Checks & Statements
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     onClick={() => {
@@ -784,8 +776,6 @@ const Accountancy = () => {
       company_id: acc.company_id || acc.id || index,
       period: acc.period || "2024-2025",
       type: acc.type || "Micro-entity Balance Sheet",
-      turnover: acc.turnover || "£0.00",
-      net_profit: acc.net_profit || "£0.00",
       status: acc.status || "Draft",
     }))
   }, [companyAccounts, filings])
