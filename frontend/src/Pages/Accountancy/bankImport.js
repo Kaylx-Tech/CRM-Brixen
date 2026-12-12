@@ -169,8 +169,15 @@ export function linesFromRows(rows, fileName, fallbackCurrency = 'GBP') {
   return { lines: out, error: out.length ? null : `${fileName}: no transactions found.` }
 }
 
-/** Read one File (CSV, XLS or XLSX) into statement lines. */
+/** Read one File (CSV, XLS, XLSX or PDF) into statement lines. */
 export async function readStatement(file) {
+  if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') {
+    const { readPdfStatement } = await import('./pdfStatement')
+    const pdf = await readPdfStatement(file)
+    if (pdf.error) return { lines: [], error: pdf.error }
+    const got = linesFromRows(pdf.rows, file.name)
+    return { ...got, lines: got.lines.map((l) => ({ ...l, pdf: true })), warn: pdf.warn, checked: pdf.checked }
+  }
   const buf = await file.arrayBuffer()
   const wb = XLSX.read(buf, { type: 'array', raw: /\.csv$/i.test(file.name) })
   const all = []
@@ -237,9 +244,12 @@ export function guess(key, lines) {
 export function analyse(files, periodStart, periodEnd, rules = {}) {
   const seen = new Set()
   const all = []
+  // the same Wise account as CSV and as PDF: the CSV line counts
+  const inSheets = new Set(files.flatMap((f) => f.lines.filter((l) => !l.pdf).map((l) => `${l.currency}|${l.id}`)))
   for (const f of files) {
     for (const l of f.lines) {
       // a refunded transfer can share its id with the original: the amount tells them apart
+      if (l.pdf && inSheets.has(`${l.currency}|${l.id}`)) continue
       const k = `${l.currency}|${l.id}|${l.amount}|${l.time}`
       if (seen.has(k)) continue
       seen.add(k)

@@ -33,9 +33,9 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
     for (const f of list) {
       try {
         const got = await readStatement(f)
-        read.push({ name: f.name, lines: got.lines, error: got.error })
+        read.push({ name: f.name, lines: got.lines, error: got.error, warn: got.warn, checked: got.checked })
       } catch {
-        read.push({ name: f.name, lines: [], error: `${f.name}: this file could not be read. Download it again as CSV or Excel.` })
+        read.push({ name: f.name, lines: [], error: `${f.name}: this file could not be read. Download it again as PDF, CSV or Excel.` })
       }
     }
     setReading(false)
@@ -66,7 +66,7 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
         <p className="mt-1 text-sm text-muted-foreground">
           {checkOnly
             ? 'Optional: the figures came from Xero. Upload the statements too and we check that Xero’s bank balance matches the bank (unreconciled lines show up).'
-            : 'We read them, sort the money in and out, and fill in the next questions for you.'} Download a CSV or Excel statement from the bank (Wise, Monzo, Starling,
+            : 'We read them, sort the money in and out, and fill in the next questions for you.'} Use the PDF, CSV or Excel statement from the bank (Wise, Monzo, Starling,
           Revolut, Tide, Barclays, HSBC…) covering the whole year, one per account. The files stay on this computer; only the totals are used.
         </p>
       </div>
@@ -90,12 +90,12 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
             </Button>
           )}
         </div>
-        <p className="text-xs text-muted-foreground">or drop them here · CSV, XLS, XLSX</p>
+        <p className="text-xs text-muted-foreground">or drop them here · PDF, CSV, XLS, XLSX · each account once, not as PDF and CSV both</p>
         <input
           ref={input}
           type="file"
           multiple
-          accept=".csv,.xls,.xlsx,text/csv"
+          accept=".pdf,.csv,.xls,.xlsx,text/csv,application/pdf"
           className="hidden"
           onChange={(e) => {
             add([...e.target.files])
@@ -107,13 +107,15 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
       {files.length > 0 && (
         <div className="space-y-1.5">
           {files.map((f) => (
-            <div key={f.name} className="flex items-center gap-2 text-sm">
+            <div key={f.name} className="flex flex-wrap items-center gap-2 text-sm">
               <IconFileSpreadsheet className="size-4 shrink-0 text-muted-foreground" />
               <span className="truncate">{f.name}</span>
-              <span className={f.error ? 'text-red-600 dark:text-red-400' : 'text-muted-foreground'}>{f.error || `${f.lines.length} lines`}</span>
+              {!f.error && <span className="text-muted-foreground">{f.lines.length} lines</span>}
               <button type="button" className="ml-auto text-muted-foreground hover:text-foreground" onClick={() => remove(f.name)} aria-label={`Remove ${f.name}`}>
                 <IconX className="size-4" />
               </button>
+              {f.error && <p className="w-full pl-6 text-xs text-red-600 dark:text-red-400">{f.error.replace(`${f.name}: `, '')}</p>}
+              {f.warn && <p className="w-full pl-6 text-xs text-amber-700 dark:text-amber-400">{f.warn}</p>}
             </div>
           ))}
         </div>
