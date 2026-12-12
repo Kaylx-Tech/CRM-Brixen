@@ -126,8 +126,10 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
       apiRequest(`/admin/accountancy/${companyId}/year-end-draft`, { silent: true, label: 'Saved answers' }),
     ]).then(([res, saved]) => {
       if (!res.ok) return
-      const d = saved.ok ? saved.data.data.draft : null
       const p = res.data.data.prefill
+      let d = saved.ok ? saved.data.data.draft : null
+      // the answers of a manual filing are kept in case it is rejected, but they are not this year's once it is filed
+      if (manual && p.sent?.ch?.[d?.period_end]) d = null
       setPre(d ? { ...p, period_start: d.period_start || p.period_start, period_end: d.period_end || p.period_end } : p)
       const fresh = {
         utr: p.utr,
@@ -353,7 +355,10 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
     setByHand(false)
     setPre((x) => ({ ...x, sent: { ...x.sent, ch: { ...(x.sent?.ch || {}), [x.period_end]: sub.status } } }))
     setResult({ ch: { ...sub, message: 'Recorded as filed by hand on the Companies House website.' }, ct: [], byHand: true })
-    if (!alsoCt || manual) dropDraft() // else the tax return is still to do: the answers stay
+    if (manual) {
+      clearTimeout(saver.current)
+      if (draftText) saveDraft(draftText)
+    } else if (!alsoCt) dropDraft() // else the tax return is still to do: the answers stay
     onFiled?.()
   }
 
@@ -722,7 +727,7 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
           </Note>
         )
       return (
-        <Question title={[result.ch, ...result.ct].some((s) => s && ['ERROR', 'REJECT'].includes(s.status)) ? 'Not everything was sent' : result.byHand ? 'Accounts filed' : 'Sent'} hint={result.byHand ? 'The confirmation number is on the company’s “File at Companies House” screen.' : 'Results also show on the company’s Companies House and CT600 screens, with Check status.'}>
+        <Question title={[result.ch, ...result.ct].some((s) => s && ['ERROR', 'REJECT'].includes(s.status)) ? 'Not everything was sent' : result.byHand ? 'Accounts filed' : 'Sent'} hint={result.byHand ? 'If Companies House rejects them later, open “File Accounts” for this company and press “It was rejected”.' : 'Results also show on the company’s Companies House and CT600 screens, with Check status.'}>
           {row('Companies House accounts', result.ch)}
           {result.ct.map((r) => (
             <div key={r.to}>{row(result.ct.length > 1 || returns.length > 1 ? `HMRC tax return, ${longDate(r.from)} to ${longDate(r.to)}` : 'HMRC tax return', r)}</div>

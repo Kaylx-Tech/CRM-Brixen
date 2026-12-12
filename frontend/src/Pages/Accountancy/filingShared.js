@@ -2,6 +2,12 @@ import { IconAlertTriangle, IconCircleCheck, IconClockHour4, IconLoader2 } from 
 
 /** Constants and helpers shared by the Companies House and HMRC filing screens (ChFiling.jsx, Ct600Filing.jsx). */
 
+/**
+ * Software filing (sending to Companies House and HMRC from here) is launching soon: until then its menu options are
+ * hidden and File accounts offers only manual filing. Turn this on to bring the options back.
+ */
+export const SOFTWARE_FILING = false
+
 export const BS_ROWS = [
   { key: 'called_up_not_paid', label: 'Called up share capital not paid' },
   { key: 'fixed_assets', label: 'Fixed assets' },

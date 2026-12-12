@@ -201,7 +201,7 @@ export default function ManualFiling({ companyId, ch, canRecord, onCancel, onFil
           <Field label="Confirmation or submission number (from the Companies House screen or email)">
             <Input value={confirmation} onChange={(e) => setConfirmation(e.target.value)} maxLength={60} autoComplete="off" placeholder="e.g. 120-123456" />
           </Field>
-          <p className="text-muted-foreground">The company is then marked as filed and the client is told. If Companies House rejects them later, open “File at Companies House” for this company and press “It was rejected”.</p>
+          <p className="text-muted-foreground">The company is then marked as filed and the client is told. If Companies House rejects them later, open “File Accounts” for this company and press “It was rejected”.</p>
         </Step>
       </ol>
       {problem && <p className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive">{problem}</p>}

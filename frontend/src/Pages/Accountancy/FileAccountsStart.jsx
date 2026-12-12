@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import CompanySelect from './CompanySelect'
+import FiledByHand from './FiledByHand'
 import { orderedFirst } from './filingShared'
 
 /**
@@ -36,7 +37,7 @@ function Choice({ icon: Icon, title, text, badge, disabled, onClick }) {
   )
 }
 
-export default function FileAccountsStart({ onClose, company, companies, onManual, onRecordOnly }) {
+export default function FileAccountsStart({ onClose, company, companies, canSubmit, onRejected, onManual, onRecordOnly }) {
   const { ordered, others } = orderedFirst(companies)
   const [picked, setPicked] = useState(() => company || ordered[0] || others[0] || null)
   const [manual, setManual] = useState(false)
@@ -76,6 +77,7 @@ export default function FileAccountsStart({ onClose, company, companies, onManua
                 onChange={(v) => setPicked(companies.find((c) => String(c.id || c.company_id) === String(v)) || null)}
               />
             </div>
+            {picked && <FiledByHand key={picked.id || picked.company_id} companyId={picked.id || picked.company_id} canSubmit={canSubmit} onRejected={onRejected} />}
             <div className="space-y-3">
               <Choice icon={IconPencil} title="Manual filing" text="We prepare the figures. You type them on the Companies House website." disabled={!picked} onClick={() => setManual(true)} />
               <Choice icon={IconSend} title="Software filing" text="Sent to Companies House and HMRC straight from here." badge="Launching soon" disabled />

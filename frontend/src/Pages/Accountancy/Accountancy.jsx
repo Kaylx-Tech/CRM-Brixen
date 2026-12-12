@@ -9,6 +9,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
 import { SectionCards } from "../../Layout/StatsCard"
 import FileAccount from "./FileAcount"
 import FileAccountsStart from "./FileAccountsStart"
+import { SOFTWARE_FILING } from "./filingShared"
 import ViewAccount from "./ViewAccount"
 import ChFilingDialog, { ChSettingsDialog } from "./ChFiling"
 import Ct600FilingDialog, { Ct600SettingsDialog } from "./Ct600Filing"
@@ -364,6 +365,7 @@ const Accountancy = () => {
                 >
                   File Accounts
                 </DropdownMenuItem>
+                {SOFTWARE_FILING && <>
                 <DropdownMenuItem onClick={() => setYearEndCompany(item)}>
                   Year-end filing (guided)
                 </DropdownMenuItem>
@@ -373,6 +375,7 @@ const Accountancy = () => {
                 <DropdownMenuItem onClick={() => setCt600Company(item)}>
                   File CT600 with HMRC
                 </DropdownMenuItem>
+                </>}
               </DropdownMenuGroup>
               <DropdownMenuSeparator />
               <DropdownMenuItem
@@ -656,14 +659,14 @@ const Accountancy = () => {
         const targetComp = filings.find(f => f.id === (item.company_id || item.id)) || item
         return (
           <div className="flex items-center justify-end gap-2">
-            <Button
+            {SOFTWARE_FILING && <Button
               variant="outline"
               size="sm"
               className="h-[26px] text-[13px] font-medium"
               onClick={() => setCt600Company(targetComp)}
             >
               File CT600
-            </Button>
+            </Button>}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="ghost" className="h-7 w-7 p-0">
@@ -689,9 +692,9 @@ const Accountancy = () => {
                   >
                     File Accounts
                   </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => setCt600Company(targetComp)}>
+                  {SOFTWARE_FILING && <DropdownMenuItem onClick={() => setCt600Company(targetComp)}>
                     File CT600 with HMRC
-                  </DropdownMenuItem>
+                  </DropdownMenuItem>}
                 </DropdownMenuGroup>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -974,6 +977,8 @@ const Accountancy = () => {
         onClose={() => setIsFileModalOpen(false)}
         company={selectedRecord}
         companies={filings}
+        canSubmit={isManagerOrAbove()}
+        onRejected={() => loadAccountancyData()}
         onManual={(comp, kind) => {
           setIsFileModalOpen(false)
           setManualKind(kind)

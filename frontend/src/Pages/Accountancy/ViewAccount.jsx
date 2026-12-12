@@ -379,7 +379,7 @@ const ViewAccount = ({ isOpen, onClose, company, onProceedToFile }) => {
                   <div>
                     <h4 className="text-sm font-bold">Bank Statements</h4>
                     <p className="text-sm text-muted-foreground mt-0.5">
-                      Keep the statements for this period here. To turn them into accounts, use "Year-end filing (guided)" in the company’s ⋮ menu on Filing status.
+                      Keep the statements for this period here. To turn them into accounts, use "File Accounts" in the company’s ⋮ menu on Filing status.
                     </p>
                   </div>
 
