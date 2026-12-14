@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { IconDownload, IconPrinter } from '@tabler/icons-react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -90,8 +90,9 @@ function printReport({ company, pre, a, s, sheet, dormant }) {
   setTimeout(() => URL.revokeObjectURL(url), 60000)
 }
 
-export default function BookkeepingReport({ company, pre, a, p, dormant, bankState, bankInfo, stops, approved, onApprove, noTaxReturn }) {
+export default function BookkeepingReport({ company, pre, a, p, dormant, bankState, bankInfo, stops, approved, onApprove, noTaxReturn, short }) {
   const s = sections(p, bankInfo, dormant)
+  const [all, setAll] = useState(!short)
   const sheet = useMemo(() => {
     // a filing carried on another day has the totals per payee, not the statement files
     const saved = bankState?.summary
@@ -105,9 +106,9 @@ export default function BookkeepingReport({ company, pre, a, p, dormant, bankSta
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h3 className="text-lg font-semibold tracking-tight">Your bookkeeping report</h3>
+          <h3 className="text-lg font-semibold tracking-tight">{short ? 'Check the figures' : 'Your bookkeeping report'}</h3>
           <p className="mt-1 text-sm text-muted-foreground">
-            {longDate(pre.period_start)} to {longDate(pre.period_end)}. Read it through: if anything looks wrong, go Back and change the answer.
+            {longDate(pre.period_start)} to {longDate(pre.period_end)}. {short ? 'Show these to the director. If something looks wrong, go Back.' : 'Read it through: if anything looks wrong, go Back and change the answer.'}
           </p>
         </div>
         <Button type="button" variant="outline" onClick={() => printReport({ company, pre, a, s, sheet, dormant })}>
@@ -115,6 +116,25 @@ export default function BookkeepingReport({ company, pre, a, p, dormant, bankSta
         </Button>
       </div>
 
+      {short && (
+        <div className="space-y-2">
+          <Table
+            rows={[
+              ['Money earned', p.sales + p.otherIncome],
+              ['Money spent', -(p.costTotal + p.depreciation)],
+              ['Profit', p.profitBeforeTax, 'total'],
+              [`Corporation Tax on it${p.taxStillOwed && p.due?.payTax ? ` (pay HMRC by ${longDate(p.due.payTax)})` : ''}`, p.taxForYear],
+              ['In the bank on the last day', p.cash],
+              ['What the company is worth', p.netAssets, 'total'],
+            ]}
+          />
+          <Button type="button" size="sm" variant="ghost" onClick={() => setAll((x) => !x)} aria-expanded={all}>
+            {all ? 'Hide the details' : 'Show every detail'}
+          </Button>
+        </div>
+      )}
+
+      {all && <>
       {dormant ? (
         <p className="rounded-xl border p-3 text-sm">The company did no business this year (dormant).</p>
       ) : (
@@ -173,7 +193,13 @@ export default function BookkeepingReport({ company, pre, a, p, dormant, bankSta
         </div>
       )}
 
-      {stops.length > 0 ? (
+      </>}
+
+      {short ? stops.map((t) => (
+        <p key={t} className="rounded-xl border border-red-300/60 bg-red-50 p-3 text-sm text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200">
+          {t}
+        </p>
+      )) : stops.length > 0 ? (
         <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
           {stops.length} {stops.length === 1 ? 'thing needs' : 'things need'} sorting out before filing: they are listed on the next screen.
         </p>
@@ -182,8 +208,14 @@ export default function BookkeepingReport({ company, pre, a, p, dormant, bankSta
       <label className="flex items-start gap-2.5 rounded-xl border p-3 text-sm">
         <Checkbox checked={approved} onCheckedChange={(v) => onApprove(!!v)} className="mt-0.5" />
         <span>
-          I have checked this report and the figures are right. As director{a.director ? ` (${a.director})` : ''}, I approve these accounts{noTaxReturn ? '' : ' and the tax return'} to be
-          filed. <span className="text-muted-foreground">The director is responsible for them, not the software.</span>
+          {short ? (
+            <>The director{a.director ? ` (${a.director})` : ''} has seen these figures and says they are right.</>
+          ) : (
+            <>
+              I have checked this report and the figures are right. As director{a.director ? ` (${a.director})` : ''}, I approve these accounts{noTaxReturn ? '' : ' and the tax return'} to be filed.
+            </>
+          )}{' '}
+          <span className="text-muted-foreground">The director is responsible for them, not the software.</span>
         </span>
       </label>
     </div>

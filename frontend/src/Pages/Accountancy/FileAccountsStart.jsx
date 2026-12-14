@@ -48,19 +48,19 @@ export default function FileAccountsStart({ onClose, company, companies, canSubm
         <DialogHeader>
           <DialogTitle>{manual ? 'Manual filing' : 'File accounts'}</DialogTitle>
           <DialogDescription>
-            {manual ? `What kind of accounts does ${picked?.company_name || 'the company'} need?` : 'Choose the company and how you want to file its yearly accounts.'}
+            {manual ? `Did ${picked?.company_name || 'the company'} do any business in the year?` : 'Choose the company and how you want to file its yearly accounts.'}
           </DialogDescription>
         </DialogHeader>
 
         {manual ? (
           <div className="space-y-3">
-            <Choice icon={IconMoon} title="Dormant accounts" text="The company did no business all year: no sales, no bills, no salaries." onClick={() => onManual(picked, 'dormant')} />
             <Choice
               icon={IconBuildingStore}
-              title="Micro-entity accounts"
-              text="The company did business. You will need its bank statements for the whole year."
+              title="Yes: micro-entity accounts"
+              text="It sold or bought something. Have its bank statements for the year ready."
               onClick={() => onManual(picked, 'micro')}
             />
+            <Choice icon={IconMoon} title="No: dormant accounts" text="Nothing all year: no sales, no bills, no salaries." onClick={() => onManual(picked, 'dormant')} />
             <Button variant="ghost" onClick={() => setManual(false)}>
               <IconArrowLeft className="size-4" /> Back
             </Button>

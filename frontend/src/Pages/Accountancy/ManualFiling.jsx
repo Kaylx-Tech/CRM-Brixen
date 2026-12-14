@@ -127,8 +127,8 @@ export default function ManualFiling({ companyId, ch, canRecord, onCancel, onFil
   return (
     <div className="space-y-4 rounded-xl border p-4 text-sm">
       <div>
-        <p className="text-base font-semibold">File it yourself at Companies House</p>
-        <p className="text-muted-foreground">Nothing is sent from here. Copy these figures into the Companies House website, which is free.</p>
+        <p className="text-base font-semibold">Now file it on the Companies House website</p>
+        <p className="text-muted-foreground">Keep this page open next to it. Press a number here to copy it, then paste it there. The website is free.</p>
       </div>
       <ol className="space-y-4">
         <Step no={1} title="Open the Companies House website and sign in">
@@ -149,6 +149,7 @@ export default function ManualFiling({ companyId, ch, canRecord, onCancel, onFil
               </div>
             ))}
           </div>
+          {!ch.auth_code && <p className="text-xs text-muted-foreground">The authentication code is not saved here. It is in the letter Companies House posted to the company: ask the client.</p>}
         </Step>
         <Step no={3} title={`${title} as at ${longDate(ch.period_end)}`}>
           <div className="overflow-x-auto rounded-lg border">

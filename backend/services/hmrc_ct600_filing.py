@@ -1140,7 +1140,7 @@ def year_end_prefill(company_id):
     _ask_companies_house(company_id)
     company = query_db("""
         SELECT id, name, company_number, utr_number, director, authentication_code, inc_date, accounts_period_start,
-               accounts_made_up_to, accounts_next_due FROM companies WHERE id = ?;""", (company_id,), one=True)
+               accounts_made_up_to, accounts_last_made_up_to, accounts_next_due FROM companies WHERE id = ?;""", (company_id,), one=True)
     if not company:
         return None
     company = dict(company)
@@ -1192,6 +1192,8 @@ def year_end_prefill(company_id):
         'period_start': start,
         'period_end': end,
         'dates_from_ch': from_record,
+        # has Companies House ever had accounts from this company? None when it has not said
+        'first_accounts': not company.get('accounts_last_made_up_to') if from_record else None,
         'dates_from_last': bool(not from_record and start and end),
         'accounts_next_due': iso(company.get('accounts_next_due')),
         'last_year': last_year,

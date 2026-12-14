@@ -20,12 +20,24 @@ import { applyComments, downloadQuerySheet, querySheetRows, readQuerySheet } fro
 const fmt = (v, cur) => `${cur === 'GBP' ? '£' : `${cur} `}${Math.abs(v).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const longDate = (v) => (v ? new Date(`${v}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '?')
 
+// the same categories in plain words, only the ones that make sense for money in or money out
+const plainChoices = (g, now) => {
+  const list = [
+    ['decide', 'Choose…'],
+    ...(g.total > 0 ? IN_ANSWERS : OUT_ANSWERS),
+    ...(g.total > 0 ? [] : [['cost_bank', 'Bank or payment fees'], ['cost_entertaining', 'Client meals, drinks or gifts'], ['loan', 'A loan paid back']]),
+    ['hmrc', g.total > 0 ? 'Money back from HMRC' : 'Tax paid to HMRC'],
+    ['transfer', 'Moved between the company’s own accounts'],
+  ].map(([key, label]) => ({ key, label: key === 'director_out' ? 'The director, or their personal spending' : key === 'director_in' ? 'The director put money in' : label }))
+  return list.some((c) => c.key === now) ? list : [...list, CATEGORIES.find((c) => c.key === now)]
+}
+
 export default function BankStatements({ companyName, periodStart, periodEnd, state, setState, onApply, onSkip, onContinue, checkOnly, stage }) {
   const { files = [], choices = {}, rates = {}, rules = {}, summary = null, comments = {}, sheet = null } = state
   const sheetInput = useRef(null)
   const [sheetError, setSheetError] = useState('')
   const [reading, setReading] = useState(false)
-  const [onlyCheck, setOnlyCheck] = useState(false)
+  const [onlyCheck, setOnlyCheck] = useState(stage === 'query')
   const input = useRef(null)
 
   const result = useMemo(() => {
@@ -120,10 +132,10 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
   return (
     <div className="space-y-4">
       <div>
-        <h3 className="text-lg font-semibold tracking-tight">{stage === 'query' ? 'Query sheet' : stage === 'files' ? 'Add the bank statements' : 'Upload the bank statements'}</h3>
+        <h3 className="text-lg font-semibold tracking-tight">{stage === 'query' ? 'What was each payment?' : stage === 'files' ? 'Add the bank statements' : 'Upload the bank statements'}</h3>
         <p className="mt-1 text-sm text-muted-foreground">
           {stage === 'query' ? (
-            'Ask the client what each payment was. Download the sheet, let them fill in the Client Comments column, then upload it here.'
+            'Only the client knows what each payment was. Send them the sheet, or answer here yourself.'
           ) : stage === 'files' ? (
             <>
               We need every bank account from <strong className="text-foreground">{longDate(periodStart)}</strong> to <strong className="text-foreground">{longDate(periodEnd)}</strong>. PDF, CSV or Excel from any bank. The files stay
@@ -241,17 +253,17 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
       {stage === 'query' && result && (
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="flex flex-col items-start gap-3 rounded-xl border p-4 text-sm">
-            <p className="font-medium">1. Download it and send it to the client</p>
+            <p className="font-medium">1. Send the query sheet to the client</p>
             <p className="flex-1 text-muted-foreground">
-              An Excel file with {result.groups.length} {result.groups.length === 1 ? 'name' : 'names'} and our notes. The client writes “Yes” or what the payment was. It can be edited in Excel or Google Sheets.
+              An Excel file with {result.groups.length} {result.groups.length === 1 ? 'name' : 'names'}. The client writes next to each one what it was.
             </p>
             <Button type="button" variant="outline" onClick={() => downloadQuerySheet(companyName, `${longDate(periodStart)} to ${longDate(periodEnd)}`, querySheetRows(result.groups, choices, comments))}>
               <IconDownload className="size-4" /> Download query sheet
             </Button>
           </div>
           <div className="flex flex-col items-start gap-3 rounded-xl border p-4 text-sm">
-            <p className="font-medium">2. Upload it when the client has filled it in</p>
-            <p className="flex-1 text-muted-foreground">You can close this and come back another day: everything is saved. Or answer the list below yourself.</p>
+            <p className="font-medium">2. Upload it when they send it back</p>
+            <p className="flex-1 text-muted-foreground">You can close this and come back another day. Everything is saved.</p>
             <Button type="button" variant="outline" onClick={() => sheetInput.current?.click()}>
               <IconUpload className="size-4" /> Upload filled sheet
             </Button>
@@ -355,7 +367,7 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
 
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-sm font-medium">What is each one? ({result.groups.length})</p>
+              <p className="text-sm font-medium">{stage === 'query' ? 'Or answer here' : `What is each one? (${result.groups.length})`}</p>
               {stage !== 'query' && <Button
                 type="button"
                 size="sm"
@@ -396,7 +408,7 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
                       onChange={(e) => choose(g.key, e.target.value)}
                       aria-label={`Category for ${g.display}`}
                     >
-                      {CATEGORIES.map((c) => (
+                      {(stage === 'query' ? plainChoices(g, cat) : CATEGORIES).map((c) => (
                         <option key={c.key} value={c.key} disabled={c.key === 'decide'}>
                           {c.label}
                         </option>
@@ -453,7 +465,7 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
             )}
             {!ratesOk && <span className="text-sm text-amber-700 dark:text-amber-300">Add the exchange rates.</span>}
             <Button type="button" onClick={() => onApply(totals.answers, totals.info, newRules())} disabled={!totals || totals.info.undecided > 0 || totals.info.bad}>
-              Use these figures
+              {stage === 'query' ? 'Continue' : 'Use these figures'}
             </Button>
           </div>
         </>

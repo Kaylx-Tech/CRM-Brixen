@@ -95,10 +95,11 @@ export function plan(a, pre = {}, tax = 0, today = iso(new Date()), returns = []
         equity: n(lastBs.equity),
       }
     : {
+        called_up_not_paid: n(a.prior_unpaid),
         fixed_assets: n(a.prior_fixed),
         current_assets: n(a.prior_current),
         creditors_within: n(a.prior_creditors),
-        equity: n(a.prior_fixed) + n(a.prior_current) - n(a.prior_creditors),
+        equity: n(a.prior_unpaid) + n(a.prior_fixed) + n(a.prior_current) - n(a.prior_creditors),
       }
   const priorPl = last && last.pl ? last.pl : { turnover: n(a.prior_sales), other_charges: n(a.prior_costs), tax: n(a.prior_tax) }
   const priorStart = last ? last.period_start : a.prior_start
@@ -113,9 +114,9 @@ export function plan(a, pre = {}, tax = 0, today = iso(new Date()), returns = []
     costTotal += costs[g.key] || 0
   }
   const newEquipment = !dormant && a.equipment === 'yes' ? n(a.equipment_cost) : 0
-  const oldEquipment = dormant ? 0 : hasPrior ? prior.fixed_assets || 0 : 0
+  const oldEquipment = hasPrior ? prior.fixed_assets || 0 : 0
   const pool = oldEquipment + newEquipment
-  const depreciation = Math.round(pool * DEPRECIATION_RATE)
+  const depreciation = dormant ? 0 : Math.round(pool * DEPRECIATION_RATE) // nothing is written down in a dormant year
   const fixedAssets = pool - depreciation
   const profitBeforeTax = sales + otherIncome - costTotal - depreciation
   const taxForYear = dormant ? 0 : Math.max(Math.round(Number(tax) || 0), 0)
@@ -129,7 +130,7 @@ export function plan(a, pre = {}, tax = 0, today = iso(new Date()), returns = []
   const taxRefundDue = Math.max(taxPaidInYear - taxForYear, 0)
 
   const shareCapital = n(a.share_capital || 1)
-  const unpaidShares = a.shares_paid === 'no' ? shareCapital : 0
+  const unpaidShares = a.unpaid_shares !== undefined ? n(a.unpaid_shares) : a.shares_paid === 'no' ? shareCapital : 0
   const cash = n(a.bank)
   const debtors = n(a.customers_owe) + n(a.director_owes) + taxRefundDue
   const creditors = n(a.bills_unpaid) + n(a.director_owed) + n(a.old_tax_owed) + taxOwedAtEnd
@@ -220,7 +221,7 @@ export function plan(a, pre = {}, tax = 0, today = iso(new Date()), returns = []
     profit_before_tax: profitBeforeTax,
     turnover: sales,
     depreciation,
-    entertaining: costs.entertaining || 0,
+    entertaining: (costs.entertaining || 0) + (dormant ? 0 : n(a.not_allowed)),
     capital_allowances: newEquipment,
     losses_brought_forward: a.losses === 'yes' ? n(a.losses_amount) : 0,
     associated_companies: a.associated === 'yes' ? n(a.associated_count) : 0,

@@ -472,6 +472,7 @@ export function totalsFrom(groups, choices, accounts, rates) {
   for (const g of COST_GROUPS) out[`cost_${g.key}`] = Math.round(-(sum[`cost_${g.key}`] || 0) + (g.key === 'other' && fx < 0 ? -fx : 0))
   const noBalance = accounts.some((a) => !a.hasBalance)
   const bank = accounts.reduce((s, a) => s + gbp(a.closing || 0, a.currency, 'end'), 0)
+  const opening = accounts.reduce((s, a) => s + gbp(a.opening || 0, a.currency, 'start'), 0)
   return {
     answers: {
       ...Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v ? String(v) : ''])),
@@ -490,6 +491,7 @@ export function totalsFrom(groups, choices, accounts, rates) {
       unmatched: matched ? 0 : Math.round(transfers),
       missing: accounts.filter((a) => Math.abs(a.missing) >= 1).map((a) => ({ currency: a.currency, name: a.names[0], amount: a.missing })),
       noBalance,
+      opening: Math.round(opening),
       undecided: groups.filter((g) => (choices[g.key] || g.category) === 'decide').length,
       unknown: groups.filter((g) => (choices[g.key] || g.category) === 'unknown').length,
       unknownAmount: Math.round(Math.abs(sum.unknown || 0)),
