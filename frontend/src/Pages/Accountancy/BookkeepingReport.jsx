@@ -94,7 +94,9 @@ export default function BookkeepingReport({ company, pre, a, p, dormant, bankSta
   const s = sections(p, bankInfo, dormant)
   const sheet = useMemo(() => {
     // a filing carried on another day has the totals per payee, not the statement files
-    const r = bankState?.files?.length ? analyse(bankState.files, pre.period_start, pre.period_end, bankState.rules) : bankState?.summary
+    const saved = bankState?.summary
+    const same = saved?.periodStart === pre.period_start && saved?.periodEnd === pre.period_end
+    const r = same ? saved : bankState?.files?.length ? analyse(bankState.files, pre.period_start, pre.period_end, bankState.rules) : bankState?.summary
     return r ? querySheetRows(r.groups, bankState.choices || {}, bankState.comments || {}) : null
   }, [bankState, pre.period_start, pre.period_end])
   const period = `${longDate(pre.period_start)} to ${longDate(pre.period_end)}`

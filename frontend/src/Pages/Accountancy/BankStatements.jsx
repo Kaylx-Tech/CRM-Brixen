@@ -21,7 +21,7 @@ const fmt = (v, cur) => `${cur === 'GBP' ? '£' : `${cur} `}${Math.abs(v).toLoca
 const longDate = (v) => (v ? new Date(`${v}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '?')
 
 export default function BankStatements({ companyName, periodStart, periodEnd, state, setState, onApply, onSkip, onContinue, checkOnly, stage }) {
-  const { files = [], choices = {}, rates = {}, rules = {}, summary = null, comments = {}, sheet = null, datesOk = false } = state
+  const { files = [], choices = {}, rates = {}, rules = {}, summary = null, comments = {}, sheet = null } = state
   const sheetInput = useRef(null)
   const [sheetError, setSheetError] = useState('')
   const [reading, setReading] = useState(false)
@@ -29,24 +29,29 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
   const input = useRef(null)
 
   const result = useMemo(() => {
-    if (files.length) return analyse(files, periodStart, periodEnd, rules)
+    // manual filing leaves out a file that has nothing in the year (the files step says so)
+    const used = stage ? files.filter((f) => fileDates(f, periodStart, periodEnd).inYear) : files
+    if (files.length) return analyse(used, periodStart, periodEnd, rules)
     return summary?.periodStart === periodStart && summary?.periodEnd === periodEnd ? summary : null
-  }, [files, summary, periodStart, periodEnd, rules])
+  }, [files, summary, periodStart, periodEnd, rules, stage])
   // one set of rates per currency, however many accounts are in it
   const foreign = result ? result.accounts.filter((a, i, l) => a.currency !== 'GBP' && l.findIndex((x) => x.currency === a.currency) === i) : []
   const ratesOk = foreign.every((a) => ['avg', 'start', 'end'].every((k) => Number(rates[a.currency]?.[k]) > 0))
   const totals = result && ratesOk ? totalsFrom(result.groups, choices, result.accounts, rates) : null
 
   // what was worked out from the files is out of date once they change
-  const stale = { summary: null, datesOk: false, applied: false, sheet: null }
+  const stale = { summary: null, applied: false, sheet: null }
 
   // manual filing: do the statements cover the year we need?
   const dateProblems = []
   if (stage === 'files' && files.length) {
     for (const f of files) {
-      if (f.error) continue
+      if (f.error) {
+        dateProblems.push({ text: `${f.name} could not be read, so it is left out.` })
+        continue
+      }
       const d = fileDates(f, periodStart, periodEnd)
-      if (!d.inYear) dateProblems.push({ wrong: true, text: `${f.name} is for ${longDate(d.first)} to ${longDate(d.last)}. That is not this financial year: remove it and add the right one.` })
+      if (!d.inYear) dateProblems.push({ text: `${f.name} is for ${longDate(d.first)} to ${longDate(d.last)}, not this financial year. It is left out${result?.lineCount ? '' : `: add the statement for ${longDate(periodStart)} to ${longDate(periodEnd)}`}.` })
     }
     for (const acc of result?.accounts || []) {
       const who = result.accounts.length > 1 ? `${acc.names[0]} (${acc.currency})` : 'The statement'
@@ -57,7 +62,6 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
       if (Math.abs(acc.missing) >= 1) dateProblems.push({ text: `${who}: the balance and the payments differ by ${fmt(acc.missing, acc.currency)}. A page or a month is missing, or something is in two files.` })
     }
   }
-  const wrongFile = dateProblems.some((x) => x.wrong) || files.some((f) => f.error)
   const anyLines = (result?.lineCount || 0) > 0
 
   const add = async (list) => {
@@ -194,7 +198,7 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
 
       {stage === 'files' && files.length > 0 && !reading && (
         <>
-          {anyLines && !dateProblems.length && !wrongFile ? (
+          {anyLines && !dateProblems.length ? (
             <p className="flex items-start gap-2 rounded-xl border border-emerald-300/60 bg-emerald-50 p-3 text-sm text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200">
               <IconCircleCheck className="mt-0.5 size-4 shrink-0" />
               <span>
@@ -204,7 +208,7 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
           ) : (
             <div className="space-y-2 rounded-xl border border-amber-300/60 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
               <p className="flex items-center gap-2 font-medium">
-                <IconAlertTriangle className="size-4 shrink-0" /> {wrongFile || !anyLines ? 'These are not the right statements yet' : 'Part of the year seems to be missing'}
+                <IconAlertTriangle className="size-4 shrink-0" /> {anyLines ? 'Check these before you go on' : 'We need another statement to go on'}
               </p>
               <ul className="list-disc space-y-1 pl-8">
                 {dateProblems.map((x) => (
@@ -212,26 +216,23 @@ export default function BankStatements({ companyName, periodStart, periodEnd, st
                 ))}
                 {!anyLines && !dateProblems.length && <li>No payments were found in them.</li>}
               </ul>
-              {!wrongFile && anyLines && (
-                <label className="flex items-start gap-2 pt-1 pl-6">
-                  <Checkbox checked={datesOk} onCheckedChange={(v) => setState((s) => ({ ...s, datesOk: !!v }))} className="mt-0.5 bg-background" />
-                  <span>That is right: the account was opened or closed then, or there were no payments.</span>
-                </label>
-              )}
+              {anyLines && <p className="pl-6">If something is missing, add that statement. If the account was opened or closed then, or had no payments, you can continue.</p>}
             </div>
           )}
-          <div className="flex justify-end">
+          {anyLines && <div className="flex flex-wrap justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => downloadQuerySheet(companyName, `${longDate(periodStart)} to ${longDate(periodEnd)}`, querySheetRows(result.groups, choices, comments))}>
+              <IconDownload className="size-4" /> Download query sheet
+            </Button>
             <Button
               type="button"
-              disabled={!anyLines || wrongFile || (dateProblems.length > 0 && !datesOk)}
               onClick={() => {
                 setState((s) => ({ ...s, summary: summarise(result, periodStart, periodEnd), typed: false }))
                 onContinue()
               }}
             >
-              Continue to the query sheet
+              {dateProblems.length ? 'Continue anyway' : 'Continue'}
             </Button>
-          </div>
+          </div>}
         </>
       )}
 

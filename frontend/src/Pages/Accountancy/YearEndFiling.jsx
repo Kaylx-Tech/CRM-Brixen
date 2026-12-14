@@ -259,6 +259,21 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
     return true
   }
 
+  // why "Next" is grey, in words
+  const waitingFor = () => {
+    if (!pre || canGoOn()) return ''
+    if (current === 'company') {
+      if (!pre.period_start || !pre.period_end) return 'Fill in both dates to go on.'
+      if (!pre.auth_code && !a.auth_code) return 'Add the Companies House authentication code to go on.'
+      return 'Answer Yes or No to go on.'
+    }
+    if (current === 'last_year') return a.first_year === 'no' ? 'Fill in last year’s dates to go on.' : a.first_year ? '' : 'Answer Yes or No to go on.'
+    if (current === 'tax') return 'Answer both questions to go on.'
+    if (current === 'report') return 'Tick that the report was checked to go on.'
+    if (current === 'about') return 'Fill in every box to go on.'
+    return ''
+  }
+
   // the one or two returns to send, made from the final answers
   const finalReturns = async () => {
     const res = await apiRequest(`/admin/accountancy/${companyId}/ct600/returns`, { method: 'POST', body: { ...p.ct, utr: String(p.ct.utr).replace(/\s/g, '') }, label: 'Tax return', silent: true })
@@ -918,9 +933,12 @@ export default function YearEndFilingDialog({ open, onClose, company, canSubmit,
             </Button>
             {/* the manual bank steps have their own button until they are done */}
             {!['review', 'copy'].includes(current) && !(manual && ['bank', 'query'].includes(current) && !canGoOn()) && (
-              <Button onClick={() => setStep((s) => Math.min(s + 1, steps.length - 1))} disabled={!pre || !canGoOn()}>
-                Next <IconArrowRight className="size-4" />
-              </Button>
+              <div className="flex items-center gap-3">
+                <span className="text-right text-sm text-muted-foreground">{waitingFor()}</span>
+                <Button onClick={() => setStep((s) => Math.min(s + 1, steps.length - 1))} disabled={!pre || !canGoOn()}>
+                  Next <IconArrowRight className="size-4" />
+                </Button>
+              </div>
             )}
           </div>
         ) : (
